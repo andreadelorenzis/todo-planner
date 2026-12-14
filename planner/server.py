@@ -45,6 +45,8 @@ app = FastAPI(title="goal-planner", docs_url=None, redoc_url=None, lifespan=life
 
 
 def require_token(request: Request) -> None:
+    if config.NO_AUTH:
+        return
     if not config.ACCESS_TOKEN:
         raise HTTPException(503, "TODO_TOKEN non configurato sul server")
     auth = request.headers.get("authorization", "")
@@ -61,7 +63,7 @@ def _bad(e: Exception, code: int = 400):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "auth": not config.NO_AUTH}
 
 
 # ---------------------------------------------------------------- views
@@ -263,10 +265,15 @@ def get_difficulty():
     modes = []
     for mid, m in season.MODES.items():
         plan = game.pack_now(mid) if game.season() is not None and not missing else None
+        p1_by, late = plan["p1_by"] if plan else None, False
+        if plan and not p1_by:
+            # not within the season: the date they would be done by if the plan went on
+            more = game.pack_now(mid, end=season.season_end(game.season() + 3))
+            p1_by, late = (more or {}).get("p1_by"), True
         modes.append({"id": mid, "name": m["name"], "rank": m["rank"], "desc": m["desc"],
                       "tasks": f"{m['tasks'][0]}–{m['tasks'][1]}", "n": m["tasks"][1],
                       "focus": f"~{m['hours']:g} h", "rest": f"{len(m['rest'])} / wk" if m["rest"] else "None",
-                      "p1_by": plan["p1_by"] if plan else None, "week_hours": season.week_hours(mid)})
+                      "p1_by": p1_by, "p1_late": late, "week_hours": season.week_hours(mid)})
     return {"current": game.difficulty(), "modes": modes, "missing": missing, "estimating": estimating,
             "season": game.season(), "goals": len(game.goals()), "has_plan": game.season_plan() is not None}
 

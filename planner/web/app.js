@@ -13,6 +13,7 @@ const NAV = [["today", "Today"], ["week", "Week"], ["road", "Roadmap"], ["goals"
 const MS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MF = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DFULL = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const ROMAN = ["I", "II", "III", "IV", "V"];
 const RANK_AT = [0, 20, 45, 75, 100];
 const GEAR = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
@@ -39,7 +40,7 @@ const S = {
     menu: false, pgOpen: window.innerWidth > 900, layout: ls.getItem("sys-layout") || "side", milesOpen: true,
     cat: "All", pri: "All", sort: "xp", months: null, mAnchor: null, gsel: [], gAnchor: null, view: "week", plus: false,
     asst: false, atab: "chat", sending: false, imp: null, impKind: "new", impOk: false, impBusy: "", impErr: "",
-    modal: null, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", loginErr: "",
+    modal: null, demo: false, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", loginErr: "",
     draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: true, diffBusy: false, tip: null,
   },
 };
@@ -191,6 +192,27 @@ function earn(fromEl, before, after) {
   orbs(fromEl, document.getElementById("xpbar") ? "xpbar" : "xprail", n, tick, finish);
 }
 
+// for recordings: the whole level-up sequence on F9 (or Ctrl+Alt+L), on a copy of the status (nothing is saved)
+function demoLevelUp() {
+  if (!S.status || S.ui.lvQueue.length || S.ui.hold || S.ui.demo) return;
+  const per = S.status.per > 1 ? S.status.per : 2000;
+  const before = JSON.parse(JSON.stringify({ ...S.status, per, lmax: Math.max(S.status.lmax, S.status.level + 2) }));
+  const after = JSON.parse(JSON.stringify(before));
+  after.level = before.level + 1;
+  after.tot = before.level * per + Math.round(per * 0.12);
+  before.tot = Math.min(before.tot, before.level * per - 1);
+  const st = after.stats.find((x) => x.id === "INT") || after.stats[0];
+  st.v += 1; st.cap = Math.max(st.cap, st.v);
+  S.ui.demo = true; S.status = before;
+  let from = document.querySelector(".tk input[type=checkbox], .task input[type=checkbox], input[type=checkbox]");
+  if (!from) {
+    from = document.createElement("div");
+    from.style.cssText = "position:fixed;left:40%;top:45%;width:10px;height:10px;pointer-events:none";
+    document.body.appendChild(from); setTimeout(() => from.remove(), 3000);
+  }
+  earn(from, before, after);
+}
+
 function lvClose() {
   const q = S.ui.lvQueue, done = q[0], rest = q.slice(1);
   if (!done) return;
@@ -198,6 +220,7 @@ function lvClose() {
   S.ui.disp = rest.length ? { tot: S.ui.disp ? S.ui.disp.tot : S.status.tot, lvl: done.to } : null;
   render();
   if (rest.length) setTimeout(() => { S.ui.lvQueue = rest; render(); }, 450);
+  else if (S.ui.demo) { S.ui.demo = false; guard(async () => { await loadStatus(); render(); }); }
 }
 
 function barNumbers() {
@@ -218,6 +241,36 @@ function updateBar() {
 }
 const xpLabel = (b) => b.atMax ? "Max level" : `${fmtN(b.inL)} / ${fmtN(b.per)} XP to level ${b.lvl + 1}`;
 
+// the level-up screen lives in its own host, outside the re-rendered app: rebuilding it would replay its animation
+function lvlView() {
+  const lv = S.ui.lvQueue[0];
+  if (!lv) return "";
+  {
+    const sparks = Array.from({ length: 14 }, (_, i) => `<span class="spark" style="left:${20 + i * 4.5}%;animation-duration:${1.6 + (i % 5) * 0.35}s;animation-delay:${(i * 0.17).toFixed(2)}s"></span>`).join("");
+    const M = S.status;
+    const msg = lv.rankOnly ? `New rank: ${lv.rank.roman} · ${lv.rank.rank_name}.`
+      : `Congratulations. You reached level ${lv.to}. ${M.lmax - lv.to ? `${M.lmax - lv.to} levels to the season maximum.` : "Season maximum reached."}${lv.rank ? ` New rank: ${lv.rank.rank_name}.` : ""}`;
+    return `<div class="lvl" data-k="${lv.rankOnly ? "r" : lv.from + "-" + lv.to}" role="dialog" aria-modal="true" aria-label="${lv.rankOnly ? "Rank up" : "Level up"}"><div class="beam"></div><span class="ring"></span><span class="ring r2"></span><span class="ring r3"></span>${sparks}
+      <div class="win lbox"><span class="hud" style="font-size:14px;color:var(--accent2);font-weight:700">[ System ]</span>
+        <div class="big hud">${lv.rankOnly ? (lv.rank.name !== (S.ui.hold || M).cls?.name ? "New class" : "Rank up") : "Level up"}</div>
+        ${lv.rankOnly ? `<div class="ft hud">${esc(lv.rank.name)}</div>` : `<div class="ft hud">Lv ${lv.from} → Lv ${lv.to}</div>`}
+        <div style="font-size:14px;line-height:1.55">${esc(msg)}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">${lv.gains.map((g) => `<span class="gain hud">${esc(g)}</span>`).join("")}</div>
+        <button type="button" class="btn primary hud" data-a="lvclose" data-autofocus style="height:42px;padding:0 28px;font-size:15px">Continue</button></div></div>`;
+  }
+}
+
+function lvlRender() {
+  let host = document.getElementById("lvlhost");
+  if (!host) { host = document.createElement("div"); host.id = "lvlhost"; document.body.appendChild(host); }
+  const lv = S.ui.lvQueue[0], k = lv && S.status ? (lv.rankOnly ? "r" : lv.from + "-" + lv.to) : "";
+  if (host.dataset.k === k) return;
+  host.dataset.k = k;
+  host.style.cssText = k ? "position:fixed;inset:0;z-index:60" : "";
+  host.innerHTML = k ? lvlView() : "";
+  const auto = host.querySelector("[data-autofocus]"); if (auto) auto.focus();
+}
+
 // ------------------------------------------------------------------ render
 function render() {
   const app = document.getElementById("app");
@@ -228,6 +281,7 @@ function render() {
   if (!ls.getItem("sys-token")) { app.innerHTML = loginView(); return; }
   if (!S.status) { app.innerHTML = `<div class="login win"><span class="hud boxt">[ System ]</span><span class="muted"><span class="spin"></span>Loading…</span></div>`; return; }
   app.innerHTML = header() + `<div class="bodyrow"><main class="mainc ${S.ui.layout === "card" && S.ui.pgOpen && S.status.season ? "cardpad" : ""}">${screen()}</main>${panel()}</div>` + assistant() + overlays();
+  lvlRender();
   const m2 = app.querySelector("main.mainc"); if (m2) m2.scrollTop = keep.main;
   const d2 = app.querySelector(".dbody"); if (d2) d2.scrollTop = keep.dbody == null || keep.dAtEnd ? d2.scrollHeight : keep.dbody;
   if (actId) { const el = document.getElementById(actId); if (el) { el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch { /* */ } } }
@@ -279,7 +333,7 @@ function todayView() {
   const d = pday(T.date);
   const tasks = T.tasks, done = tasks.filter((t) => t.done && !t.late).length, all = tasks.filter((t) => !t.late).length;
   return `<div class="page narrow">
-    <div><div class="kicker hud">${DN[(d.getDay() + 6) % 7]}day, ${MS[d.getMonth()]} ${d.getDate()} · ${done} of ${all} done</div>
+    <div><div class="kicker hud">${DFULL[(d.getDay() + 6) % 7]}, ${MS[d.getMonth()]} ${d.getDate()} · ${done} of ${all} done</div>
       <h1 class="title hud glow">Quest info</h1></div>
     <section class="win tasks">${tasks.length ? tasks.map(taskRow).join("") : `<div class="empty">No quests today.</div>`}</section>
     <form class="win add" data-f="todo"><span class="hud" style="color:var(--accent2);font-size:18px">&gt;</span>
@@ -669,20 +723,6 @@ function overlays() {
     }
   }
   if (S.ui.diffOpen) out += diffView();
-  const lv = S.ui.lvQueue[0];
-  if (lv) {
-    const sparks = Array.from({ length: 14 }, (_, i) => `<span class="spark" style="left:${20 + i * 4.5}%;animation-duration:${1.6 + (i % 5) * 0.35}s;animation-delay:${(i * 0.17).toFixed(2)}s"></span>`).join("");
-    const M = S.status;
-    const msg = lv.rankOnly ? `New rank: ${lv.rank.roman} · ${lv.rank.rank_name}.`
-      : `Congratulations. You reached level ${lv.to}. ${M.lmax - lv.to ? `${M.lmax - lv.to} levels to the season maximum.` : "Season maximum reached."}${lv.rank ? ` New rank: ${lv.rank.rank_name}.` : ""}`;
-    out += `<div class="lvl" role="dialog" aria-modal="true" aria-label="${lv.rankOnly ? "Rank up" : "Level up"}"><div class="beam"></div><span class="ring"></span><span class="ring r2"></span><span class="ring r3"></span>${sparks}
-      <div class="win lbox"><span class="hud" style="font-size:14px;color:var(--accent2);font-weight:700">[ System ]</span>
-        <div class="big hud">${lv.rankOnly ? (lv.rank.name !== (S.ui.hold || M).cls?.name ? "New class" : "Rank up") : "Level up"}</div>
-        ${lv.rankOnly ? `<div class="ft hud">${esc(lv.rank.name)}</div>` : `<div class="ft hud">Lv ${lv.from} → Lv ${lv.to}</div>`}
-        <div style="font-size:14px;line-height:1.55">${esc(msg)}</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">${lv.gains.map((g) => `<span class="gain hud">${esc(g)}</span>`).join("")}</div>
-        <button type="button" class="btn primary hud" data-a="lvclose" data-autofocus style="height:42px;padding:0 28px;font-size:15px">Continue</button></div></div>`;
-  }
   if (S.ui.toast) out += `<div class="win toast" role="status">${esc(S.ui.toast)}</div>`;
   return out;
 }
@@ -693,6 +733,7 @@ const monthYear = (s) => { const d = pday(s); return `${MS[d.getMonth()]} ${d.ge
 function diffView() {
   const D = S.diff, pick = S.ui.diffPick, cur = S.status.difficulty;
   const by = (m) => !D ? `<span class="spin"></span>` : D.estimating || D.missing ? `<span class="spin"></span>` : m.p1_by ? monthYear(m.p1_by) : "—";
+  const byCls = (m) => D && m.p1_late ? "dc late" : "dc";
   const modes = D ? D.modes : Object.entries(MODES).map(([id, m]) => ({ id, name: m.name, rank: "", desc: "", tasks: m.tasks, n: 0, focus: "", rest: "" }));
   const cards = modes.map((m) => {
     const on = m.id === pick;
@@ -703,7 +744,7 @@ function diffView() {
       <span class="dload"><span class="dlr"><span class="hud dl">Tasks per day</span><span class="hud dv">${esc(m.tasks)}</span></span>
         <span class="pips">${Array.from({ length: 8 }, (_, i) => `<span class="${i < m.n ? "on" : ""}"></span>`).join("")}</span></span>
       <span class="dstats"><span><span class="hud dl">Focus</span><b class="hud">${esc(m.focus)}</b></span><span><span class="hud dl">Rest days</span><b class="hud">${esc(m.rest)}</b></span>
-        <span><span class="hud dl">P1 goals by</span><b class="hud dc">${by(m)}</b></span></span></button>`;
+        <span><span class="hud dl">P1 goals by</span><b class="hud ${byCls(m)}">${by(m)}</b></span></span></button>`;
   }).join("");
   const name = MODES[pick].name, busy = S.ui.diffBusy ? "disabled" : "";
   const foot = !cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Start on ${name}</button>`
@@ -894,6 +935,7 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.target.id === "draft" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); }
+  if ((e.key === "F9" || (e.ctrlKey && e.altKey && e.code === "KeyL")) && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); return demoLevelUp(); }
   if (e.key === "Escape") {
     if (S.ui.lvQueue.length) return lvClose();
     if (S.ui.diffOpen) { S.ui.diffOpen = false; S.ui.diffSkip = true; return render(); }
@@ -971,6 +1013,10 @@ document.addEventListener("pointerdown", (e) => {
 });
 
 async function start() {
+  // an instance without a token (NO_AUTH): no login screen
+  if (!ls.getItem("sys-token")) {
+    try { const h = await (await fetch("/api/health")).json(); if (h.auth === false) ls.setItem("sys-token", "open"); } catch { /* offline */ }
+  }
   render();
   if (!ls.getItem("sys-token")) return;
   const q = new URLSearchParams(location.search);

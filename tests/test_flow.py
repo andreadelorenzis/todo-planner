@@ -137,7 +137,7 @@ def test_backup_and_restore():
 
 def test_api_auth_and_views():
     with TestClient(app) as c:
-        assert c.get("/api/health").json() == {"ok": True}
+        assert c.get("/api/health").json() == {"ok": True, "auth": True}
         assert c.get("/api/status").status_code == 401
         assert c.post("/api/import/preview", headers=H).status_code == 200
         pv = c.post("/api/import/preview", headers=H).json()

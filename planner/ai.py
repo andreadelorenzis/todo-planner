@@ -17,10 +17,10 @@ from . import claude, config, db, game, progression as P, season as SP
 STAT_ENUM = list(P.STATS)
 
 ESTIMATE_SYSTEM = """You set up the goals of a personal goal planner with an RPG progression system.
-The user writes the goals in Italian: keep names in Italian. Answer only with the requested JSON.
+Write every name and step in the same language as the goals' text (English goals: English; Italian goals: Italian). Answer only with the requested JSON.
 
 For each goal return:
-- name: a short Italian display name (max 40 characters), e.g. "Laurea entro il 28/02", "5k sotto 22 minuti".
+- name: a short display name in the same language as the goals' text (English goals: English; Italian goals: Italian) (max 40 characters), e.g. "Laurea entro il 28/02" or "5k sotto 22 minuti" for Italian goals, "Graduate by 28/02" or "5k under 22 minutes" for English ones.
 - complexity: 1 low, 2 medium, 3 high: how much work and time the goal needs. Calibration: finishing a degree
   or passing a professional certification 3; saving +50% of net worth in a year 2; cutting 3 minutes from a 5k
   time 2; preparing a CV and interview stories 2; booking a medical visit or keeping a 30-day routine 1.
@@ -54,7 +54,7 @@ The plan of each goal (the planner spreads these hours over the calendar by itse
   chapter 15-25 h; updating CV and LinkedIn 4 h; booking a visit 0.5 h; a small web app MVP 30-50 h.
 - steps: the steps listed under the goal in the note, in their order, each with note_index (its number in the list
   given, from 0) and hours. Add steps of yours (note_index null) only where the note's steps leave work out; a goal
-  with no steps in the note gets 2-5 steps of yours. Step texts in Italian, short (max 60 characters).
+  with no steps in the note gets 2-5 steps of yours. Step texts in the same language as the goals' text (English goals: English; Italian goals: Italian), short (max 60 characters).
 - habit_hours: for a goal that moves through a routine repeated every week (training, running, gym, a diet,
   saving every month, a daily practice) the hours per week of the routine, with no steps (empty list);
   otherwise null. habit_weeks: how many weeks the routine must last to reach the goal (e.g. "3 mesi di pugilato"
@@ -94,7 +94,7 @@ ESTIMATE_SCHEMA = {
             "skip": {"type": ["string", "null"]},
             "work_left": {"type": "integer"},
             "start": {"type": ["string", "null"]}, "end": {"type": ["string", "null"]}, **PLAN_PROPS}}}}}
-PLANS_SYSTEM = """You estimate the work of the goals of a personal goal planner. The user writes in Italian.
+PLANS_SYSTEM = """You estimate the work of the goals of a personal goal planner. Write in the same language as the goals' text (English goals: English; Italian goals: Italian).
 Answer only with the requested JSON.
 """ + PLAN_RULES
 PLANS_SCHEMA = {
@@ -272,8 +272,8 @@ def sanitize_estimate(e: dict, g: dict) -> dict:
 # ---------------------------------------------------------------- planning
 
 PLAN_SYSTEM = """You plan the goals of the user, a software developer studying for a degree, in an RPG-style goal
-planner. Write task and milestone texts in Italian, short and concrete (max 70 characters), like
-"Tesi: rileggere il capitolo 3" or "Blind 75: Two Sum, Valid Anagram". Answer only with the requested JSON.
+planner. Write task and milestone texts in the same language as the goals' text (English goals: English; Italian goals: Italian), short and concrete (max 70 characters), like
+"Tesi: rileggere il capitolo 3" for Italian goals, "Thesis: reread chapter 3" for English ones, "Blind 75: Two Sum, Valid Anagram". Answer only with the requested JSON.
 
 Rules:
 - The hours of each goal in each period are already decided by the planner: they are a budget. Plan what fits in

@@ -227,15 +227,15 @@ def done_hours(g: dict) -> float:
     return sum((r["minutes"] or 45) for r in rows) / 60
 
 
-def pack_now(mode_id: str | None = None, start: date | None = None) -> dict | None:
-    """The packer on the goals as they are now, from today to the end of the season."""
+def pack_now(mode_id: str | None = None, start: date | None = None, end: date | None = None) -> dict | None:
+    """The packer on the goals as they are now, from today to the end of the season (or to end)."""
     s = season()
     if s is None:
         return None
     gs = goals()
     inputs = [{"id": g["id"], "priority": g["priority"], "position": g["position"], "deadline": g.get("deadline"),
                "completed": bool(g.get("completed_at")), "plan": g.get("plan")} for g in gs]
-    return SP.pack(inputs, mode_id or difficulty() or "hunter", start or config.today(), SP.season_end(s),
+    return SP.pack(inputs, mode_id or difficulty() or "hunter", start or config.today(), end or SP.season_end(s),
                    {g["id"]: done_hours(g) for g in gs if g.get("plan")})
 
 

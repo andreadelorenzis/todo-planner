@@ -13,6 +13,8 @@ STATE_DIR = Path(os.environ.get("STATE_DIR", DATA_DIR / "planner"))
 
 # Bearer token of the API and the PWA; the MCP endpoint uses MCP_TOKEN, or the same token
 ACCESS_TOKEN = os.environ.get("TODO_TOKEN", "")
+# NO_AUTH=1: no token asked (a demo on the local network); never on an instance with real data exposed
+NO_AUTH = os.environ.get("NO_AUTH", "").strip().lower() in ("1", "true", "yes", "on")
 MCP_TOKEN = os.environ.get("MCP_TOKEN", "") or ACCESS_TOKEN
 LOCAL_TZ = ZoneInfo(os.environ.get("TZ_NAME", "Europe/Rome"))
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -41,10 +43,18 @@ VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "")
 VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "https://github.com")
 
 
+# a demo instance can live on another day: FAKE_TODAY=YYYY-MM-DD keeps the clock time, moves the date
+FAKE_TODAY = os.environ.get("FAKE_TODAY", "").strip()
+
+
 def now():
     """Local time now (patched in the tests)."""
-    from datetime import datetime
-    return datetime.now(LOCAL_TZ)
+    from datetime import date, datetime
+    t = datetime.now(LOCAL_TZ)
+    if FAKE_TODAY:
+        d = date.fromisoformat(FAKE_TODAY)
+        t = t.replace(year=d.year, month=d.month, day=d.day)
+    return t
 
 
 def today():
