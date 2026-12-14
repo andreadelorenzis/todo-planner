@@ -1,7 +1,7 @@
 // Service worker: the app shell is cached (opens offline), the API always goes to the network.
-const CACHE = "todo-planner-v3";
+const CACHE = "system-v1";
 const SHELL = ["/", "/app.css", "/app.js", "/manifest.webmanifest", "/icon-192.png",
-  "/fonts/plex-mono-400.woff2", "/fonts/plex-mono-500.woff2", "/fonts/plex-mono-600.woff2"];
+  "/fonts/inter-var.woff2", "/fonts/rajdhani-500.woff2", "/fonts/rajdhani-600.woff2", "/fonts/rajdhani-700.woff2"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -14,7 +14,7 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
+  if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/") || url.pathname.startsWith("/mcp")) return;
   // network first, so a new version arrives at once; the cache when offline
   e.respondWith(fetch(e.request).then((r) => {
     if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
@@ -22,12 +22,12 @@ self.addEventListener("fetch", (e) => {
   }).catch(() => caches.match(e.request).then((r) => r || caches.match("/"))));
 });
 
-// Web Push: the morning plan, the evening close, the week plan
+// Web Push: today's quests, new proposals
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || "todo", {
-    body: d.body || "", tag: d.tag || "planner", icon: "/icon-192.png", badge: "/icon-192.png", data: { url: d.url || "/" },
+  e.waitUntil(self.registration.showNotification(d.title || "System", {
+    body: d.body || "", tag: d.tag || "system", icon: "/icon-192.png", badge: "/icon-192.png", data: { url: d.url || "/" },
   }));
 });
 
