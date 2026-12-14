@@ -2,7 +2,7 @@
 import calendar
 from datetime import date, datetime, timedelta
 
-from . import config, db, progression as P
+from . import config, db, progression as P, season as SP
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December"]
@@ -205,6 +205,44 @@ def weeks_of_month(month: str) -> list[str]:
     return [date(y, m, d).isoformat() for d in range(1, days + 1) if date(y, m, d).weekday() == 0]
 
 
+# ---------------------------------------------------------------- season plan
+
+def difficulty() -> str | None:
+    return db.kv_get("difficulty")
+
+
+def season_plan() -> dict | None:
+    """The approved season plan (the last one): its payload has the packer result under 'plan'."""
+    s = season()
+    r = db.q1("SELECT * FROM season_plans ORDER BY id DESC LIMIT 1")
+    if not r or not r["payload"] or (r["payload"].get("season") not in (None, s)):
+        return None
+    return r
+
+
+def done_hours(g: dict) -> float:
+    """Hours of the goal's tasks done since its steps were estimated (minutes, else 45 per task)."""
+    since = (g.get("plan") or {}).get("estimated_at") or ""
+    rows = db.q("SELECT minutes FROM tasks WHERE goal_id=? AND done_at IS NOT NULL AND done_at>=?", (g["id"], since))
+    return sum((r["minutes"] or 45) for r in rows) / 60
+
+
+def pack_now(mode_id: str | None = None, start: date | None = None) -> dict | None:
+    """The packer on the goals as they are now, from today to the end of the season."""
+    s = season()
+    if s is None:
+        return None
+    gs = goals()
+    inputs = [{"id": g["id"], "priority": g["priority"], "position": g["position"], "deadline": g.get("deadline"),
+               "completed": bool(g.get("completed_at")), "plan": g.get("plan")} for g in gs]
+    return SP.pack(inputs, mode_id or difficulty() or "hunter", start or config.today(), SP.season_end(s),
+                   {g["id"]: done_hours(g) for g in gs if g.get("plan")})
+
+
+def unestimated() -> list[dict]:
+    return [g for g in goals() if not g.get("completed_at") and not g.get("plan")]
+
+
 def roadmap_view() -> dict:
     gs = goals()
     M, inputs = model(gs)
@@ -222,8 +260,15 @@ def roadmap_view() -> dict:
     milestones = [{"id": m["id"], "goal_id": m["goal_id"], "goal": _goal_label(by_id.get(m["goal_id"])),
                    "month": m["month"], "week": m["week"], "text": m["text"], "done": bool(m["done_at"])}
                   for m in ms if m["goal_id"] in by_id]
+    sp = season_plan()
+    plan = (sp or {}).get("payload", {}).get("plan") or {}
+    steps = {gid: [x for x in st if x.get("start")] for gid, st in (plan.get("steps") or {}).items() if gid in by_id}
+    weeks = {w: {gid: h for gid, h in row.items() if gid in by_id} for w, row in (plan.get("weeks") or {}).items()}
     return {"months": months, "weeks": {mo: weeks_of_month(mo) for mo in months}, "rows": rows,
-            "undated": undated, "milestones": milestones, "plan_approved": db.kv_get("plan_approved_at")}
+            "undated": undated, "milestones": milestones, "plan_approved": db.kv_get("plan_approved_at"),
+            "difficulty": difficulty(), "steps": steps, "hours": weeks, "month_hours": SP.month_hours(weeks),
+            "warnings": [w for w in plan.get("warnings") or [] if w["goal_id"] in by_id],
+            "finish": plan.get("finish") or {}, "habits": plan.get("habits") or []}
 
 
 def metric_text(g: dict) -> str:

@@ -39,11 +39,15 @@ CREATE TABLE IF NOT EXISTS imports(
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, started_at TEXT, finished_at TEXT, status TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS season_plans(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, difficulty TEXT, payload TEXT);
 """
+# columns added after the first release: (table, column, type)
+COLUMNS = [("goals", "plan", "TEXT")]
 
-JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary"}
+JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary", "plan"}
 TABLES = {"seasons", "goals", "tasks", "milestones", "measures", "proposals", "log", "chat", "imports", "jobs",
-          "kv"}
+          "kv", "season_plans"}
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -62,6 +66,9 @@ def conn() -> sqlite3.Connection:
             _conn.execute("PRAGMA journal_mode=WAL")
             _conn.execute("PRAGMA foreign_keys=OFF")
             _conn.executescript(SCHEMA)
+            for table, col, typ in COLUMNS:
+                if col not in {r[1] for r in _conn.execute(f"PRAGMA table_info({table})")}:
+                    _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
             _path = config.DB_PATH
         return _conn
 

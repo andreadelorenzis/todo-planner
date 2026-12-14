@@ -1,14 +1,17 @@
 """What the AI estimates and plans (through claude.ask), with deterministic fallbacks where they make sense.
 
-- estimate_goals: name, complexity, stats, metric, dates, work left of the goals of the note (at import)
-- plan_month / plan_week: milestones and tasks with difficulty, returned as proposal payloads
+- estimate_goals: name, complexity, stats, metric, dates, work left and the plan (steps with hours, habit hours,
+  dependencies) of the goals of the note (at import); estimate_plans: the plan of stored goals that lack one
+- plan_season: a milestone per goal and month within the hours of the season plan (planner/season.py), then the
+  current month
+- plan_month / plan_week: weekly milestones and daily tasks within the weeks' hours and the daily load
 - classify_todo: goal and difficulty of an ad-hoc todo
 """
 import json
 import re
 from datetime import date, timedelta
 
-from . import claude, config, game, progression as P
+from . import claude, config, db, game, progression as P, season as SP
 
 STAT_ENUM = list(P.STATS)
 
@@ -39,14 +42,41 @@ For each goal return:
   (a typical goal: 15-60).
 - start, end: ISO dates for the roadmap only when the text gives a date or a time window: end = the deadline
   (for a window, its end), start = when work should start (not before today); otherwise both null.
+""" + "{plan_rules}"
+
+PLAN_RULES = """
+The plan of each goal (the planner spreads these hours over the calendar by itself):
+- Hours are hours of focused work, not calendar time, for a motivated person working focused, with no buffers or
+  safety margins: the planner adds none. AI estimates usually come out 3-5 times too high: stay lean.
+  Calibration for this user (a software developer): AWS Solutions Architect Associate 40-60 h in all; learning
+  Blind 75 with spaced repetition 40 h; reading a 500-page technical book with notes 25 h; writing a thesis
+  chapter 15-25 h; updating CV and LinkedIn 4 h; booking a visit 0.5 h; a small web app MVP 30-50 h.
+- steps: the steps listed under the goal in the note, in their order, each with note_index (its number in the list
+  given, from 0) and hours. Add steps of yours (note_index null) only where the note's steps leave work out; a goal
+  with no steps in the note gets 2-5 steps of yours. Step texts in Italian, short (max 60 characters).
+- habit_hours: for a goal that moves through a routine repeated every week (training, running, gym, a diet,
+  saving every month, a daily practice) the hours per week of the routine, with no steps (empty list);
+  otherwise null. habit_weeks: how many weeks the routine must last to reach the goal (e.g. "3 mesi di pugilato"
+  13, "30 giorni di fila" 5); null when it runs until the deadline or the end of the season.
+- depends_on: the keys of goals of this list that must be finished before this one can start (the note says it,
+  e.g. "(dipende da 1-5)" = the goals n=1 to n=5 of the same category); otherwise an empty list.
 """
+ESTIMATE_SYSTEM = ESTIMATE_SYSTEM.replace("{plan_rules}", PLAN_RULES)
+
+STEP_ITEM = {"type": "object", "additionalProperties": False, "required": ["text", "hours", "note_index"],
+             "properties": {"text": {"type": "string"}, "hours": {"type": "number"},
+                            "note_index": {"type": ["integer", "null"]}}}
+PLAN_PROPS = {"steps": {"type": "array", "items": STEP_ITEM},
+              "habit_hours": {"type": ["number", "null"]},
+              "habit_weeks": {"type": ["integer", "null"]},
+              "depends_on": {"type": "array", "items": {"type": "string"}}}
 
 ESTIMATE_SCHEMA = {
     "type": "object", "required": ["goals"], "additionalProperties": False,
     "properties": {"goals": {"type": "array", "items": {
         "type": "object", "additionalProperties": False,
         "required": ["key", "name", "complexity", "stats", "kind", "metric", "tbd", "gold", "skip", "work_left",
-                     "start", "end"],
+                     "start", "end", "steps", "habit_hours", "habit_weeks", "depends_on"],
         "properties": {
             "key": {"type": "string"}, "name": {"type": "string"},
             "complexity": {"type": "integer", "enum": [1, 2, 3]},
@@ -62,7 +92,15 @@ ESTIMATE_SCHEMA = {
             "tbd": {"type": "boolean"}, "gold": {"type": "boolean"},
             "skip": {"type": ["string", "null"]},
             "work_left": {"type": "integer"},
-            "start": {"type": ["string", "null"]}, "end": {"type": ["string", "null"]}}}}}}
+            "start": {"type": ["string", "null"]}, "end": {"type": ["string", "null"]}, **PLAN_PROPS}}}}}
+PLANS_SYSTEM = """You estimate the work of the goals of a personal goal planner. The user writes in Italian.
+Answer only with the requested JSON.
+""" + PLAN_RULES
+PLANS_SCHEMA = {
+    "type": "object", "required": ["goals"], "additionalProperties": False,
+    "properties": {"goals": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["key", "steps", "habit_hours", "habit_weeks", "depends_on"],
+        "properties": {"key": {"type": "string"}, **PLAN_PROPS}}}}}
 
 
 def _short_name(text: str) -> str:
@@ -94,12 +132,8 @@ def estimate_goals(note_goals: list[dict]) -> tuple[dict, str | None]:
     if not note_goals:
         return {}, None
     today = config.today()
-    lines, contexts = [], {}
-    for g in note_goals:
-        steps = "".join(f"\n    - {s['text']}" for s in g["steps"])
-        lines.append(f"- key={g['key']} | category={g['category']} | {g['priority']} | {g['text']}{steps}")
-        if g.get("context"):
-            contexts[g["category"]] = g["context"]
+    lines = goal_lines(note_goals)
+    contexts = {g["category"]: g["context"] for g in note_goals if g.get("context")}
     ctx = "".join(f"\nNotes of the category {c} (e.g. the starting situation, use it for metric start values):\n"
                   + "\n".join(f"  {line}" for line in lines_) for c, lines_ in contexts.items())
     prompt = (f"Today is {today.isoformat()}. Goals of the note:\n" + "\n".join(lines) + ctx)
@@ -107,15 +141,79 @@ def estimate_goals(note_goals: list[dict]) -> tuple[dict, str | None]:
         out = claude.ask(ESTIMATE_SYSTEM, prompt, ESTIMATE_SCHEMA)
         got = {e["key"]: e for e in out.get("goals", []) if isinstance(e, dict) and e.get("key")}
         result, missing = {}, 0
+        keys = {g["key"] for g in note_goals}
         for g in note_goals:
             e = got.get(g["key"])
             if e is None:
                 missing += 1
-                e = heuristic_estimate(g)
-            result[g["key"]] = sanitize_estimate(e, g)
+                result[g["key"]] = dict(sanitize_estimate(heuristic_estimate(g), g), plan=None)
+            else:
+                result[g["key"]] = dict(sanitize_estimate(e, g), plan=sanitize_plan(e, g, keys))
         return result, (f"{missing} goals estimated without AI" if missing else None)
     except claude.ClaudeError as e:
-        return {g["key"]: sanitize_estimate(heuristic_estimate(g), g) for g in note_goals}, f"AI not available: {e}"
+        return ({g["key"]: dict(sanitize_estimate(heuristic_estimate(g), g), plan=None) for g in note_goals},
+                f"AI not available: {e}")
+
+
+def goal_lines(gs: list[dict]) -> list[str]:
+    """The goals for a prompt: key, number in the category, priority, text, numbered steps with their dates."""
+    lines, n = [], {}
+    for g in gs:
+        n[g["category"]] = n.get(g["category"], 0) + 1
+        steps = "".join(f"\n    {i}. {s['text']}" for i, s in enumerate(g.get("steps") or []))
+        lines.append(f"- key={g.get('key') or g['id']} | category={g['category']} | n={n[g['category']]} | "
+                     f"{g['priority']} | {g['text']}{steps}")
+    return lines
+
+
+def sanitize_plan(e: dict, g: dict, keys: set) -> dict:
+    """The goal's plan from the AI's answer: the note's steps keep their text and date, the AI's are marked."""
+    note_steps = g.get("steps") or []
+    habit = e.get("habit_hours")
+    habit = round(min(40.0, max(0.25, float(habit))), 2) if isinstance(habit, (int, float)) and habit > 0 else None
+    steps = []                                      # (note index or None, step)
+    for st in e.get("steps") or []:
+        try:
+            hours = round(min(400.0, max(0.25, float(st.get("hours") or 0))), 2)
+        except (TypeError, ValueError):
+            continue
+        i = st.get("note_index")
+        if isinstance(i, int) and 0 <= i < len(note_steps) and i not in {x[0] for x in steps}:
+            steps.append((i, {"text": note_steps[i]["text"][:200], "hours": hours, "due": note_steps[i].get("date"),
+                              "source": "note"}))
+        elif str(st.get("text") or "").strip():
+            steps.append((None, {"text": str(st["text"]).strip()[:80], "hours": hours, "due": None, "source": "ai"}))
+    if habit:
+        steps = []
+    else:
+        sizes = sorted(x[1]["hours"] for x in steps) or [4.0]
+        for i, ns in enumerate(note_steps):            # a note step the AI left out goes back after its predecessor
+            if i in {x[0] for x in steps}:
+                continue
+            at = max([k + 1 for k, x in enumerate(steps) if x[0] is not None and x[0] < i], default=0)
+            steps.insert(at, (i, {"text": ns["text"][:200], "hours": sizes[len(sizes) // 2], "due": ns.get("date"),
+                                  "source": "note"}))
+        if not steps:
+            steps = [(None, {"text": "Lavoro sull'obiettivo", "hours": 10.0, "due": None, "source": "ai"})]
+    steps = [x[1] for x in steps]
+    deps = [d for d in e.get("depends_on") or [] if d in keys and d != (g.get("key") or g.get("id"))]
+    hw = e.get("habit_weeks")
+    hw = max(1, min(60, int(hw))) if habit and isinstance(hw, (int, float)) and hw > 0 else None
+    return {"steps": steps, "habit_hours": habit, "habit_weeks": hw, "depends_on": deps, "estimated_at": game.now_iso()}
+
+
+def estimate_plans(gs: list[dict]) -> dict:
+    """{goal id: plan} for stored goals (without a plan yet). Raises claude.ClaudeError."""
+    if not gs:
+        return {}
+    all_gs = game.goals()
+    keys = {g["id"] for g in all_gs}
+    prompt = (f"Today is {config.today().isoformat()}. All the goals of the season, for the dependencies:\n"
+              + "\n".join(f"- key={g['id']} | {g['category']} | {g['priority']} | {g['name']}" for g in all_gs)
+              + "\n\nEstimate these goals:\n" + "\n".join(goal_lines(gs)))
+    out = claude.ask(PLANS_SYSTEM, prompt, PLANS_SCHEMA, timeout=max(config.CLAUDE_TIMEOUT, 600))
+    got = {e["key"]: e for e in out.get("goals", []) if isinstance(e, dict) and e.get("key")}
+    return {g["id"]: sanitize_plan(got.get(g["id"]) or {}, g, keys) for g in gs}
 
 
 def _iso(s) -> str | None:
@@ -158,12 +256,14 @@ planner. Write task and milestone texts in Italian, short and concrete (max 70 c
 "Tesi: rileggere il capitolo 3" or "Blind 75: Two Sum, Valid Anagram". Answer only with the requested JSON.
 
 Rules:
-- Respect deadlines and priorities (P1 first). Spread the work; keep days realistic (weekday evenings about
-  1-2 hours of goal work, weekends more) and leave some days lighter.
+- The hours of each goal in each period are already decided by the planner: they are a budget. Plan what fits in
+  those hours, as early as possible; never promise more work than the hours allow, and never pad.
+- A milestone is a concrete, checkable result (done or not done at the end of the period), not an activity.
+- Respect the daily load given: the number of tasks per work day and no planned tasks on rest days.
 - Goals with a metric (kind m) progress through measures: give their tasks a metric_delta only when doing the
   task moves the number by a known amount (e.g. +1 problem solved, +20 words); otherwise null.
 - Tasks of goals without a metric need a difficulty in points: 1, 2, 3, 5 or 8 (1 = a quick errand, 8 = a big
-  piece of work).
+  piece of work), and minutes of focused work.
 - work_left: for each goal you plan, the total difficulty still left after this period, in the same points.
 - Never repeat tasks already done. Use only the goal ids given.
 """
@@ -174,21 +274,16 @@ TASK_ITEM = {"type": "object", "additionalProperties": False,
                             "text": {"type": "string"}, "minutes": {"type": "integer"},
                             "difficulty": {"type": "integer", "enum": list(P.DIFFICULTIES)},
                             "metric_delta": {"type": ["number", "null"]}}}
+MONTH_MS_ITEM = {"type": "object", "additionalProperties": False, "required": ["goal_id", "month", "text"],
+                 "properties": {"goal_id": {"type": "string"}, "month": {"type": "string"}, "text": {"type": "string"}}}
+SEASON_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["summary", "milestones"],
+                 "properties": {"summary": {"type": "string"},
+                                "milestones": {"type": "array", "items": MONTH_MS_ITEM}}}
 MILESTONE_ITEM = {"type": "object", "additionalProperties": False, "required": ["goal_id", "week", "text"],
                   "properties": {"goal_id": {"type": "string"}, "week": {"type": ["string", "null"]},
                                  "text": {"type": "string"}}}
 WORK_ITEM = {"type": "object", "additionalProperties": False, "required": ["goal_id", "work_left"],
              "properties": {"goal_id": {"type": "string"}, "work_left": {"type": "integer"}}}
-SPAN_ITEM = {"type": "object", "additionalProperties": False, "required": ["goal_id", "start", "end"],
-             "properties": {"goal_id": {"type": "string"}, "start": {"type": "string"}, "end": {"type": "string"}}}
-
-MONTH_SCHEMA = {"type": "object", "additionalProperties": False,
-                "required": ["summary", "milestones", "tasks", "work_left", "spans"],
-                "properties": {"summary": {"type": "string"},
-                               "milestones": {"type": "array", "items": MILESTONE_ITEM},
-                               "tasks": {"type": "array", "items": TASK_ITEM},
-                               "work_left": {"type": "array", "items": WORK_ITEM},
-                               "spans": {"type": "array", "items": SPAN_ITEM}}}
 WEEK_SCHEMA = {"type": "object", "additionalProperties": False,
                "required": ["summary", "milestones", "tasks", "work_left"],
                "properties": {"summary": {"type": "string"},
@@ -232,26 +327,100 @@ def _existing_tasks(a: date, b: date) -> str:
                      for t in rows)
 
 
-def plan_month(month: str, instructions: str = "") -> dict:
-    """A proposal payload for the month: weekly milestones, the tasks of the first week to plan, work left."""
+DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def load_text(mode_id: str | None) -> str:
+    m = SP.mode(mode_id)
+    rest = ", ".join(DAY_NAMES[i] for i in m["rest"]) or "none"
+    return (f"Daily load (difficulty {m['name']}): {m['tasks'][0]}-{m['tasks'][1]} planned tasks and about "
+            f"{m['hours']:g} hours of focused work per work day; rest days with no planned tasks: {rest}.")
+
+
+def _names() -> dict:
+    return {g["id"]: g["name"] for g in game.goals()}
+
+
+def _budget(row: dict, names: dict, habits=()) -> str:
+    return ", ".join(f"{names.get(gid, gid)} [{gid}] {h:g} h" + (" (habit)" if gid in habits else "")
+                     for gid, h in sorted(row.items(), key=lambda x: -x[1])) or "none"
+
+
+def _active_steps(plan: dict, gid: str, a: str, b: str) -> list[dict]:
+    return [st for st in (plan.get("steps") or {}).get(gid, [])
+            if st.get("start") and st["start"] <= b and (st.get("end") or "9999") >= a]
+
+
+def plan_season(instructions: str = "") -> dict:
+    """The whole season: the packer's hours (already in the payload), a milestone per goal and month written by
+    the AI within those hours, then the weekly milestones and this week's tasks of the current month."""
+    today = config.today()
+    mode_id = game.difficulty() or "hunter"
+    plan = game.pack_now(mode_id)
+    names = _names()
+    months = SP.month_hours(plan["weeks"])
+    habits = set(plan.get("habits") or [])
+    blocks = []
+    for mo in sorted(months):
+        row = {gid: h for gid, h in months[mo].items() if gid not in habits}
+        if not row:
+            continue
+        first, last = f"{mo}-01", f"{mo}-31"
+        lines = []
+        for gid, h in sorted(row.items(), key=lambda x: -x[1]):
+            st = _active_steps(plan, gid, first, last)
+            lines.append(f"  - {names.get(gid, gid)} [{gid}] {h:g} h; steps: "
+                         + ("; ".join(f"{x['text']} ({x['hours']:g} h{', due ' + x['due'] if x.get('due') else ''})" for x in st) or "-"))
+        blocks.append(f"{game.month_label(mo)} ({mo}):\n" + "\n".join(lines))
+    prompt = (f"{context(today)}\n\nThe season plan: hours of focused work per goal and month, with the steps the "
+              f"planner puts in that month.\n" + "\n".join(blocks)
+              + "\n\nFor every goal in every month above write one milestone (two only for 25 h or more): what is "
+              "finished at the end of that month with those hours. month = YYYY-MM. Habits are not listed: skip them."
+              + (f"\n\nThe user asks: {instructions}" if instructions else ""))
+    out = claude.ask(PLAN_SYSTEM, prompt, SEASON_SCHEMA, timeout=max(config.CLAUDE_TIMEOUT, 900))
+    ids = set(names)
+    month_ms = [{"goal_id": m["goal_id"], "month": m["month"][:7], "week": None, "text": str(m["text"]).strip()[:200]}
+                for m in out.get("milestones") or []
+                if m.get("goal_id") in ids and str(m.get("month") or "")[:7] in months and str(m.get("text") or "").strip()]
+    cur = today.strftime("%Y-%m")
+    month = plan_month(cur, instructions, plan=plan,
+                       month_ms=[m for m in month_ms if m["month"] == cur])
+    return dict(month, kind="season", season=game.season(), difficulty=mode_id, month_milestones=month_ms,
+                summary=(str(out.get("summary") or "")[:400] + " " + month.get("summary", "")).strip()[:900])
+
+
+def plan_month(month: str, instructions: str = "", plan: dict | None = None, month_ms: list | None = None) -> dict:
+    """A proposal payload for the month: weekly milestones within the weeks' hours, the tasks of the week to plan."""
     y, m = int(month[:4]), int(month[5:7])
     first = date(y, m, 1)
     last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
     today = config.today()
-    weeks = game.weeks_of_month(month)
-    # the week to fill with daily tasks: the current one if the month is running, else the first of the month
+    mode_id = game.difficulty() or "hunter"
+    plan = plan or game.pack_now(mode_id)
+    names = _names()
+    # the weeks still to come of the month; the week to fill with tasks: the current one if the month is running
+    weeks = [w for w in game.weeks_of_month(month) if date.fromisoformat(w) + timedelta(days=6) >= today]
+    if first <= today <= last and game.monday(today).isoformat() not in weeks:
+        weeks.insert(0, game.monday(today).isoformat())
     wk = game.monday(today) if first <= today <= last else game.monday(first)
     wk_end = wk + timedelta(days=6)
-    prompt = (f"{context(today)}\n\nPlan the month {game.month_label(month)} ({first} to {last}).\n"
-              f"Weeks of the month (Mondays): {', '.join(weeks)}.\n"
-              f"1. milestones: for each goal to work on this month, one milestone per week (week = its Monday) "
-              f"and optionally one for the whole month (week null).\n"
-              f"2. tasks: daily tasks for the week {wk} – {wk_end} only, not before {today}.\n"
-              f"3. spans: roadmap start/end dates for goals that have a deadline but no roadmap yet.\n"
+    if month_ms is None:
+        month_ms = [{"goal_id": x["goal_id"], "text": x["text"]} for x in
+                    db.q("SELECT goal_id, text FROM milestones WHERE month=? AND week IS NULL AND done_at IS NULL", (month,))]
+    mtext = "\n".join(f"- {names.get(x['goal_id'], x['goal_id'])} [{x['goal_id']}]: {x['text']}" for x in month_ms) or "none"
+    habits = set(plan.get("habits") or [])
+    budget = "\n".join(f"- week of {w}: {_budget((plan.get('weeks') or {}).get(w, {}), names, habits)}" for w in weeks)
+    prompt = (f"{context(today)}\n\n{load_text(mode_id)}\n\nPlan {game.month_label(month)} ({first} to {last}).\n"
+              f"Milestones of the month:\n{mtext}\n"
+              f"Hours per goal in each week (the budget):\n{budget}\n"
+              f"1. milestones: for each goal with hours in a week, one milestone for that week (week = its Monday), "
+              f"leading to the milestones of the month. Habits get tasks but no milestones.\n"
+              f"2. tasks: daily tasks for the week {wk} – {wk_end} only, not before {today}, within that week's hours.\n"
               f"Tasks already in that week:\n{_existing_tasks(wk, wk_end)}\n"
               + (f"\nThe user asks: {instructions}\n" if instructions else ""))
-    out = claude.ask(PLAN_SYSTEM, prompt, MONTH_SCHEMA)
-    return clean_plan(out, month=month, week=wk.isoformat(), weeks=weeks)
+    out = claude.ask(PLAN_SYSTEM, prompt, WEEK_SCHEMA)
+    res = clean_plan(out, month=month, week=wk.isoformat(), weeks=weeks)
+    return dict(res, plan=plan, difficulty=mode_id)
 
 
 def plan_week(week: str, instructions: str = "") -> dict:
@@ -259,16 +428,46 @@ def plan_week(week: str, instructions: str = "") -> dict:
     wk_end = wk + timedelta(days=6)
     today = config.today()
     month = wk.strftime("%Y-%m")
+    mode_id = game.difficulty() or "hunter"
+    plan = game.pack_now(mode_id, start=max(today, wk))
+    names = _names()
     ms = game.roadmap_view()["milestones"]
     mtext = "\n".join(f"- {m['goal']}: {m['text']}" for m in ms if m["week"] == wk.isoformat()) or "none"
-    prompt = (f"{context(today)}\n\nPlan the week {wk} – {wk_end} with daily tasks (not before {today}).\n"
+    month_text = "\n".join(f"- {m['goal']}: {m['text']}" for m in ms if m["month"] == month and not m["week"]) or "none"
+    prompt = (f"{context(today)}\n\n{load_text(mode_id)}\n\nPlan the week {wk} – {wk_end} with daily tasks "
+              f"(not before {today}).\n"
+              f"Hours per goal this week (the budget): "
+              f"{_budget((plan.get('weeks') or {}).get(wk.isoformat(), {}), names, set(plan.get('habits') or []))}\n"
+              f"Milestones of the month:\n{month_text}\n"
               f"Milestones already set for this week:\n{mtext}\n"
               f"Tasks already in the week (keep the done ones, you may replace the open ones):\n"
               f"{_existing_tasks(wk, wk_end)}\n"
-              f"Return milestones only if the week has none yet (week = {wk}).\n"
+              f"Return milestones only if the week has none yet (week = {wk}); habits get none.\n"
               + (f"\nThe user asks: {instructions}\n" if instructions else ""))
     out = claude.ask(PLAN_SYSTEM, prompt, WEEK_SCHEMA)
-    return clean_plan(out, month=month, week=wk.isoformat(), weeks=[wk.isoformat()])
+    res = clean_plan(out, month=month, week=wk.isoformat(), weeks=[wk.isoformat()])
+    return dict(res, plan=plan, difficulty=mode_id)
+
+
+def fit_days(tasks: list[dict], wk: date, mode_id: str | None, keep: dict | None = None) -> list[dict]:
+    """The daily load in code: no planned task on rest days, at most the difficulty's tasks per day; the extra
+    ones move to the next work day of the week with room (else the previous one), or are dropped."""
+    m = SP.mode(mode_id)
+    today = config.today()
+    cap = m["tasks"][1]
+    days = [wk + timedelta(days=i) for i in range(7)]
+    open_days = [d for d in days if d >= today and d.weekday() not in m["rest"]]
+    count = {d.isoformat(): (keep or {}).get(d.isoformat(), 0) for d in days}
+    out = []
+    for t in sorted(tasks, key=lambda t: t["day"]):
+        d = date.fromisoformat(t["day"])
+        cands = [x for x in open_days if x >= d] + [x for x in reversed(open_days) if x < d]
+        for x in cands:
+            if count[x.isoformat()] < cap:
+                count[x.isoformat()] += 1
+                out.append(dict(t, day=x.isoformat()))
+                break
+    return out
 
 
 def clean_plan(out: dict, month: str, week: str, weeks: list[str]) -> dict:
@@ -285,6 +484,11 @@ def clean_plan(out: dict, month: str, week: str, weeks: list[str]) -> dict:
                       "minutes": max(5, min(600, int(t.get("minutes") or 30))),
                       "difficulty": game.normalize_difficulty(t.get("difficulty")),
                       "metric_delta": t.get("metric_delta") if isinstance(t.get("metric_delta"), (int, float)) else None})
+    keep = {}
+    for t in game.tasks_between(wk, wk + timedelta(days=6)):
+        if t["done_at"] or t["source"] != "plan":
+            keep[t["day"]] = keep.get(t["day"], 0) + 1
+    tasks = fit_days(tasks, wk, game.difficulty(), keep)
     mss = []
     for m in out.get("milestones") or []:
         if m.get("goal_id") not in ids or not str(m.get("text") or "").strip():

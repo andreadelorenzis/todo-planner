@@ -188,3 +188,89 @@ def test_set_goal_metric_start_and_undo():
     assert game.status()["tot"] == 5000
     proposals.undo(p["id"])
     assert game.goal(gid)["metric"]["start"] is None
+
+
+def fake_claude(monkeypatch):
+    """A stand-in for Claude that answers each schema from the prompt it gets."""
+    import re
+    from planner import ai, claude
+
+    def ask(system, prompt, schema, timeout=None):
+        if schema is ai.PLANS_SCHEMA:
+            part = prompt.split("Estimate these goals:")[1]
+            keys = re.findall(r"key=([\w-]+)", part)
+            return {"goals": [{"key": k, "habit_hours": 2 if "corsa" in k or "collo" in k else None,
+                               "depends_on": ["finire-master"] if k.startswith("ottenere-certificazione") else [],
+                               "steps": [{"text": "parte uno", "hours": 12, "note_index": 0},
+                                         {"text": "ripasso", "hours": 6, "note_index": None}]} for k in keys]}
+        if schema is ai.SEASON_SCHEMA:
+            ms, month = [], None
+            for line in prompt.split("\n"):
+                m = re.match(r"^\w+ \d{4} \((\d{4}-\d{2})\):$", line)
+                if m:
+                    month = m.group(1)
+                g = re.search(r"\[([\w-]+)\] [\d.]+ h; steps", line)
+                if g and month:
+                    ms.append({"goal_id": g.group(1), "month": month, "text": f"traguardo {month}"})
+            return {"summary": "stagione", "milestones": ms}
+        if schema is ai.WEEK_SCHEMA:
+            wk = re.search(r"tasks: daily tasks for the week (\d{4}-\d{2}-\d{2})", prompt) or \
+                re.search(r"Plan the week (\d{4}-\d{2}-\d{2})", prompt)
+            d = date.fromisoformat(wk.group(1))
+            tasks = [{"day": (d + timedelta(days=6)).isoformat(), "goal_id": "finire-master", "text": f"t{i}",
+                      "minutes": 60, "difficulty": 2, "metric_delta": None} for i in range(9)]
+            return {"summary": "mese", "tasks": tasks, "work_left": [],
+                    "milestones": [{"goal_id": "finire-master", "week": d.isoformat(), "text": "settimana"}]}
+        raise AssertionError("unexpected schema")
+
+    monkeypatch.setattr(claude, "ask", ask)
+    monkeypatch.setattr(claude, "available", lambda: None)
+
+
+def test_season_plan_flow(monkeypatch):
+    from planner import ai, season as SP
+    do_import()
+    fake_claude(monkeypatch)
+    db.kv_set("difficulty", "hunter")
+    assert len(game.unestimated()) == len(game.goals())
+    tools.ensure_estimates()
+    assert not game.unestimated()
+    master = game.goal("finire-master")["plan"]
+    assert master["steps"][0] == {"text": "scrivere la tesi (entro 15/01/2031)", "hours": 12, "due": "2031-01-15",
+                                  "source": "note"}
+    assert [s["source"] for s in master["steps"]] == ["note", "note", "ai"]     # the forgotten note step is back
+    assert master["steps"][1]["due"] == "2031-02-20"
+    payload = ai.plan_season()
+    # the week's tasks fit the daily load: never on the rest day (Sunday for Hunter), at most 5 a day
+    days = [t["day"] for t in payload["tasks"]]
+    assert all(date.fromisoformat(d).weekday() != 6 for d in days)
+    assert max(days.count(d) for d in days) <= SP.MODES["hunter"]["tasks"][1]
+    assert payload["month_milestones"] and all(m["week"] is None for m in payload["month_milestones"])
+    p = proposals.create("season_plan", payload, "system")
+    assert p["title"] == "Plan the season 2031"
+    proposals.decide(p["id"], True)
+    r = game.roadmap_view()
+    assert r["difficulty"] == "hunter" and r["steps"]["finire-master"]
+    assert sum(r["month_hours"]["2030-12"].values()) > 0
+    cert = next(g for g in game.goals() if g["id"].startswith("ottenere-certificazione"))
+    assert cert["start"] > game.goal("finire-master")["start"]          # it waits for the master
+    assert db.q("SELECT COUNT(*) n FROM milestones WHERE week IS NULL")[0]["n"] == len(payload["month_milestones"])
+    proposals.undo(p["id"])
+    assert game.season_plan() is None and not db.q("SELECT * FROM milestones")
+
+
+def test_difficulty_api(monkeypatch):
+    do_import()
+    c = TestClient(app)
+    r = c.get("/api/difficulty", headers=H).json()
+    assert r["current"] is None and r["missing"] == len(game.goals())
+    assert [m["id"] for m in r["modes"]] == ["wanderer", "hunter", "brutal"] and r["modes"][0]["p1_by"] is None
+    fake_claude(monkeypatch)
+    tools.ensure_estimates()
+    r = c.get("/api/difficulty", headers=H).json()
+    by = {m["id"]: m["p1_by"] for m in r["modes"]}
+    assert by["brutal"] <= by["hunter"] <= by["wanderer"]
+    monkeypatch.setattr(tools, "start_plan_job", lambda *a: {"job": 1})
+    r = c.post("/api/difficulty", json={"mode": "brutal"}, headers=H).json()
+    assert r["plan_job"] == {"job": 1} and game.difficulty() == "brutal"
+    assert c.post("/api/difficulty", json={"mode": "easy"}, headers=H).status_code == 400

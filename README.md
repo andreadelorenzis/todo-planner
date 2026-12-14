@@ -28,7 +28,33 @@ La PWA si apre su `http://<pc>:8095` (o dietro `tailscale serve` per HTTPS e not
 
 **Import** (Settings › Import from note…): anteprima di nuovi / modificati / rimossi (contatori cliccabili),
 effetto su tetti, livello massimo e classe, spunta di conferma, **backup automatico** e poi import. L'IA stima
-per ogni obiettivo nome breve, complessità, statistiche, metrica, date della roadmap e lavoro rimasto.
+per ogni obiettivo nome breve, complessità, statistiche, metrica, lavoro rimasto e il suo piano: gli step (quelli
+della nota, con le loro date, più quelli che propone lei) con le **ore di lavoro concentrato**, le ore a settimana
+delle abitudini (corsa, palestra…) e le dipendenze tra obiettivi.
+
+## Piano di stagione
+
+Dopo il primo import scegli la **difficoltà**, cioè il carico di ogni giorno (Settings › Difficulty per cambiarla):
+
+| | attività al giorno | ore al giorno | riposo |
+|---|---|---|---|
+| Wanderer | 2–3 | ~2 | sabato e domenica |
+| Hunter | 4–5 | ~4 | domenica |
+| Brutal | 6–8 | ~6 | nessuno |
+
+Poi il piano si fa in quest'ordine (`planner/season.py` per i conti, `planner/ai.py` per i testi):
+
+1. il codice toglie dalle ore della settimana quelle delle abitudini;
+2. il codice assegna il resto agli step, settimana per settimana fino a fine stagione: prima i P1, poi P2 e P3,
+   a parità la data più vicina; un obiettivo aspetta quelli da cui dipende; un obiettivo prende al massimo metà
+   delle ore della settimana se altri aspettano; segnala gli step che superano la loro data;
+3. l'IA scrive una milestone per obiettivo e mese dentro le ore di quel mese;
+4. per il mese in corso l'IA scrive le milestone settimanali e le attività della settimana; il codice controlla
+   che i giorni non superino il limite di attività e lascia liberi quelli di riposo.
+
+Il tutto arriva come una sola proposta. Nella Roadmap ogni obiettivo ha sotto la barra i suoi step: pieni quelli
+della nota, tratteggiati quelli dell'IA, un rombo sulle date della nota (rosso se lo step la supera); il testo
+compare passandoci sopra. Le card del piano mostrano le ore per obiettivo di ogni settimana e mese.
 
 ## Progressione
 
@@ -46,9 +72,10 @@ Il motore è in `planner/progression.py` e gli invarianti sono in `tests/test_pr
 
 L'assistente (pulsante in basso a destra) legge obiettivi, giorni, settimane e roadmap e **propone** modifiche:
 niente cambia finché non approvi la proposta (scheda Proposals). Le modifiche approvate si annullano dal Log.
-Il piano del mese arriva come proposta il 1° del mese (e subito dopo un import, se il mese non ha un piano),
-quello della settimana successiva la domenica sera;
-ripianificare si fa solo su richiesta, dalla chat o via MCP. I todo aggiunti a mano ricevono una proposta di
+Il piano di stagione arriva come proposta dopo la scelta della difficoltà (e dopo ogni import, se la difficoltà
+c'è già); il 1° del mese arrivano le milestone settimanali del mese, la domenica sera le attività della settimana
+dopo, entrambe con le ore ricalcolate dal lavoro fatto. Ripianificare si fa solo su richiesta, dalla chat o via
+MCP (`request_plan` con scope season, month o week). I todo aggiunti a mano ricevono una proposta di
 collegamento a un obiettivo, con la difficoltà.
 
 Server MCP su `/mcp` (Streamable HTTP, `Authorization: Bearer <MCP_TOKEN o TODO_TOKEN>`), con gli stessi tool
@@ -74,6 +101,7 @@ Tutte con `Authorization: Bearer <TODO_TOKEN>` (tranne `/api/health`):
 | `POST /api/tasks/{id}/done` `{done}` | spunta, restituisce il nuovo stato |
 | `POST /api/goals/{id}/measure` `{value}`, `/complete` `{completed}`, `PATCH /span` | obiettivi |
 | `POST /api/import/preview`, `/api/import/{id}/apply` `{confirm: true}` | import della nota |
+| `GET /api/difficulty`, `POST /api/difficulty` `{mode, plan}` | difficoltà, con la data dei P1 per ognuna |
 | `GET/POST /api/backups`, `POST /api/backups/{name}/restore` `{confirm: true}` | backup |
 | `GET /api/proposals`, `POST /api/proposals/{id}/approve\|reject\|undo` | proposte |
 | `GET/POST/DELETE /api/chat` | assistente |

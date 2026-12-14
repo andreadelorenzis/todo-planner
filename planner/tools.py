@@ -39,7 +39,8 @@ def _roadmap(a, _s):
     month = a.get("month")
     ms = [m for m in r["milestones"] if not month or m["month"] == month]
     return {"months": r["months"], "goals": r["rows"], "undated_goals": [u["id"] for u in r["undated"]],
-            "milestones": ms}
+            "milestones": ms, "difficulty": r["difficulty"], "hours_per_month": r["month_hours"],
+            "steps": r["steps"], "finish": r["finish"], "warnings": r["warnings"]}
 
 
 def _proposals(a, _s):
@@ -67,23 +68,50 @@ def _week_plan(a, source):
 _jobs_lock = threading.Lock()
 
 
+def ensure_estimates() -> int:
+    """The AI estimates the steps and hours of the goals that have none yet (goals imported before the season
+    plan existed, or estimated without AI). They are estimates like those of the import: stored directly."""
+    gs = game.unestimated()
+    for i in range(0, len(gs), 12):
+        part = gs[i:i + 12]
+        plans = ai.estimate_plans(part)
+        with db.tx():
+            for gid, plan in plans.items():
+                db.update("goals", gid, {"plan": plan})
+    return len(gs)
+
+
+def running(kind: str) -> bool:
+    return db.q1("SELECT COUNT(*) n FROM jobs WHERE kind=? AND status='running' AND started_at>=?",
+                 (kind, (config.now() - timedelta(minutes=30)).replace(microsecond=0).isoformat()))["n"] > 0
+
+
 def start_plan_job(scope: str, period: str, instructions: str, source: str) -> dict:
-    """Runs the planner in the background; the plan arrives as a proposal."""
+    """Runs the planner in the background; the plan arrives as a proposal.
+    scope: season | month | week | estimate (only the steps and hours of goals without them)."""
     why = claude.available()
     if why:
         return {"error": why}
+    if scope in ("season", "estimate") and (running("plan_season") or running("plan_estimate")):
+        return {"error": "the planner is already working on the season"}
     jid = db.insert("jobs", {"kind": f"plan_{scope}", "started_at": game.now_iso(), "status": "running",
                              "detail": period})
 
     def work():
         try:
-            if scope == "month":
-                payload = ai.plan_month(period, instructions)
-                p = proposals.create("month_plan", payload, source)
+            if scope in ("season", "estimate"):
+                ensure_estimates()
+            if scope == "estimate":
+                detail = "estimates ready"
             else:
-                payload = ai.plan_week(period, instructions)
-                p = proposals.create("week_plan", payload, source)
-            db.update("jobs", jid, {"status": "done", "finished_at": game.now_iso(), "detail": f"proposal {p['id']}"})
+                if scope == "season":
+                    p = proposals.create("season_plan", ai.plan_season(instructions), source)
+                elif scope == "month":
+                    p = proposals.create("month_plan", ai.plan_month(period, instructions), source)
+                else:
+                    p = proposals.create("week_plan", ai.plan_week(period, instructions), source)
+                detail = f"proposal {p['id']}"
+            db.update("jobs", jid, {"status": "done", "finished_at": game.now_iso(), "detail": detail})
         except Exception as e:
             db.update("jobs", jid, {"status": "failed", "finished_at": game.now_iso(), "detail": str(e)[:300]})
             print(f"[plan] {e!r}", flush=True)
@@ -93,9 +121,13 @@ def start_plan_job(scope: str, period: str, instructions: str, source: str) -> d
 
 
 def _request_plan(a, source):
-    scope = a.get("scope") if a.get("scope") in ("week", "month") else "week"
+    scope = a.get("scope") if a.get("scope") in ("week", "month", "season") else "week"
     today = config.today()
-    if scope == "month":
+    if scope == "season":
+        if not game.difficulty():
+            return {"error": "the user has not chosen a difficulty yet: ask them to choose it in the app"}
+        period = str(game.season())
+    elif scope == "month":
         period = str(a.get("period") or today.strftime("%Y-%m"))[:7]
         if not game.parse_day(period + "-01"):
             return {"error": "period must be YYYY-MM"}
@@ -153,9 +185,11 @@ TOOLS = [
                 "summary": S},
      "required": ["week", "tasks"]},
     {"name": "request_plan", "write": True, "fn": _request_plan,
-     "description": "Asks the planner to (re)plan a whole week or month in the background; the result arrives as a "
-                    "proposal. scope: week|month; period: a date of the week or YYYY-MM; instructions: what the user wants.",
-     "params": {"scope": {"type": "string", "enum": ["week", "month"]}, "period": S, "instructions": S},
+     "description": "Asks the planner to (re)plan in the background; the result arrives as a proposal. scope: season "
+                    "(hours of every week to the end of the season from the user's difficulty, a milestone per goal and "
+                    "month, then the current month), month (weekly milestones and this week's tasks), week (daily "
+                    "tasks); period: a date of the week or YYYY-MM; instructions: what the user wants.",
+     "params": {"scope": {"type": "string", "enum": ["season", "month", "week"]}, "period": S, "instructions": S},
      "required": ["scope"]},
     {"name": "set_goal", "write": True, "fn": _propose("set_goal"),
      "description": "Proposes changing a goal: roadmap start/end (YYYY-MM-DD), complexity 1-3, work_left, short name, "

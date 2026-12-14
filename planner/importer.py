@@ -38,6 +38,7 @@ def _row_from(ng: dict, est: dict, season: int, old: dict | None) -> dict:
             "work_left": keep.get("work_left") if old else est["work_left"],
             "start": keep.get("start") or est["start"], "end": keep.get("end") or est["end"],
             "completed_at": keep.get("completed_at"), "removed_at": None, "hash": ng["hash"],
+            "plan": est.get("plan") if "plan" in est else keep.get("plan"),
             "updated_at": game.now_iso()}
 
 
@@ -118,7 +119,7 @@ def preview() -> dict:
     # the AI estimates the new goals and the changed ones; the unchanged keep what was approved
     to_estimate = [g for g in parsed["goals"] if g["key"] not in pairs or pairs[g["key"]].get("hash") != g["hash"]]
     estimates, warning = ai.estimate_goals(to_estimate)
-    rows, new_items, changed_items, skipped = [], [], [], []
+    rows, row_keys, new_items, changed_items, skipped = [], [], [], [], []
     used_ids = {g["id"] for g in db.q("SELECT id FROM goals")}
     for ng in parsed["goals"]:
         old = pairs.get(ng["key"])
@@ -132,6 +133,7 @@ def preview() -> dict:
         if est.get("skip") and not old:
             skipped.append({"name": ng["text"][:80], "text": f"skipped: {est['skip']}"})
             continue
+        row_keys.append(ng["key"])
         if old is None:
             rid, n = ng["key"], 2
             while rid in used_ids:
@@ -148,6 +150,11 @@ def preview() -> dict:
                 changed_items.append({"id": row["id"], "name": row["name"], "text": " · ".join(diff)})
     removed_items = [{"id": g["id"], "name": g["name"],
                       "text": f"removed from the season (−{P.goal_value(g):,.0f} max XP)"} for g in gone]
+    # dependencies name note keys: they become goal ids
+    key_to_id = {k: r["id"] for k, r in zip(row_keys, rows)}
+    for r in rows:
+        if r.get("plan") and r["plan"].get("depends_on"):
+            r["plan"] = dict(r["plan"], depends_on=[key_to_id.get(d, d) for d in r["plan"]["depends_on"]])
     golds = [r for r in rows if r["gold"]]
     for r in golds[1:]:
         r["gold"] = 0

@@ -7,6 +7,7 @@
   DELETE /api/tasks/{id}                            an open todo
   POST /api/milestones/{id}/done {done}
   POST /api/goals/{id}/complete {completed}  | /api/goals/{id}/measure {value} | PATCH /api/goals/{id}/span
+  GET/POST /api/difficulty {mode, plan}             the modes with their P1 date; choosing one starts the season plan
   GET  /api/note  POST /api/import/preview  POST /api/import/{id}/apply {confirm}  POST /api/import/{id}/cancel
   GET/POST /api/backups  POST /api/backups/{name}/restore {confirm}
   GET  /api/proposals  POST /api/proposals/{id}/{approve|reject|undo}
@@ -23,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import ai, assistant, backup, claude, config, db, game, importer, mcp_server, migrate, proposals, push, scheduler, tools
+from . import ai, assistant, backup, claude, config, db, game, importer, mcp_server, migrate, proposals, push, scheduler, season, tools
 
 
 @asynccontextmanager
@@ -68,7 +69,7 @@ def health():
 @app.get("/api/status", dependencies=auth)
 def get_status():
     return {**game.status(), "pending": len(proposals.listing("pending")), "jobs": _running_jobs(),
-            "ai": claude.available() is None, "today": config.today().isoformat()}
+            "ai": claude.available() is None, "today": config.today().isoformat(), "difficulty": game.difficulty()}
 
 
 @app.get("/api/today", dependencies=auth)
@@ -154,6 +155,7 @@ def task_delete(task_id: int):
     if t["done_at"]:
         raise HTTPException(409, "un'attività fatta non si cancella")
     db.delete("tasks", task_id)
+    game.log("task", f"deleted · {t['text']}")
     return {"ok": True}
 
 
@@ -240,10 +242,51 @@ def import_apply(import_id: int, body: ConfirmIn):
         res = importer.apply(import_id)
     except importer.ImportError_ as e:
         _bad(e, 409)
-    # a month without a plan: the AI prepares one, as a proposal
-    month = config.today().strftime("%Y-%m")
-    if not db.q1("SELECT COUNT(*) n FROM milestones WHERE month=?", (month,))["n"] and claude.available() is None:
-        res["plan_job"] = tools.start_plan_job("month", month, "", "system")
+    # with a difficulty the season plan follows, as a proposal; without one the app asks to choose it first
+    if game.difficulty():
+        res["plan_job"] = tools.start_plan_job("season", str(game.season()), "", "system")
+    else:
+        res["choose_difficulty"] = True
+    return res
+
+
+# ---------------------------------------------------------------- difficulty and season plan
+
+@app.get("/api/difficulty", dependencies=auth)
+def get_difficulty():
+    """The modes with the date the P1 goals would be done by (the packer run for each)."""
+    missing = len(game.unestimated()) if game.season() is not None else 0
+    estimating = tools.running("plan_estimate") or tools.running("plan_season")
+    if missing and not estimating and claude.available() is None:
+        tools.start_plan_job("estimate", "", "", "system")
+        estimating = True
+    modes = []
+    for mid, m in season.MODES.items():
+        plan = game.pack_now(mid) if game.season() is not None and not missing else None
+        modes.append({"id": mid, "name": m["name"], "rank": m["rank"], "desc": m["desc"],
+                      "tasks": f"{m['tasks'][0]}–{m['tasks'][1]}", "n": m["tasks"][1],
+                      "focus": f"~{m['hours']:g} h", "rest": f"{len(m['rest'])} / wk" if m["rest"] else "None",
+                      "p1_by": plan["p1_by"] if plan else None, "week_hours": season.week_hours(mid)})
+    return {"current": game.difficulty(), "modes": modes, "missing": missing, "estimating": estimating,
+            "season": game.season(), "goals": len(game.goals()), "has_plan": game.season_plan() is not None}
+
+
+class DifficultyIn(BaseModel):
+    mode: str
+    plan: bool = True
+
+
+@app.post("/api/difficulty", dependencies=auth)
+def set_difficulty(body: DifficultyIn):
+    if body.mode not in season.MODES:
+        raise HTTPException(400, "difficoltà sconosciuta")
+    old = game.difficulty()
+    db.kv_set("difficulty", body.mode)
+    if old != body.mode:
+        game.log("difficulty", f"{season.MODES[old]['name'] if old in season.MODES else 'none'} → {season.MODES[body.mode]['name']}")
+    res = {"ok": True, "difficulty": body.mode}
+    if body.plan and game.season() is not None:
+        res["plan_job"] = tools.start_plan_job("season", str(game.season()), "", "chat")
     return res
 
 

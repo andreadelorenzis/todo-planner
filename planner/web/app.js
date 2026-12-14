@@ -19,16 +19,28 @@ const GEAR = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke
 const SPARKLE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>';
 const BURGER = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
 
+const MODES = {
+  wanderer: { name: "Wanderer", tasks: "2–3", wh: 10 },
+  hunter: { name: "Hunter", tasks: "4–5", wh: 24 },
+  brutal: { name: "Brutal", tasks: "6–8", wh: 42 },
+};
+const DICON = {
+  wanderer: '<circle cx="12" cy="12" r="9.5"/><path d="M15.8 8.2 13.6 13.6 8.2 15.8 10.4 10.4Z"/><circle cx="12" cy="12" r="0.8"/>',
+  hunter: '<path d="M4 4 14.5 14.5"/><path d="M20 4 9.5 14.5"/><path d="M12.5 16.5 16.5 12.5"/><path d="M11.5 16.5 7.5 12.5"/><path d="M16 15 20 19"/><path d="M8 15 4 19"/><path d="M18.5 20.5 20.5 18.5"/><path d="M5.5 20.5 3.5 18.5"/>',
+  brutal: '<path d="M12 3C7.6 3 4.5 6.1 4.5 10.2c0 2.4 1.1 4.2 2.8 5.3V19a1 1 0 0 0 1 1h7.4a1 1 0 0 0 1-1v-3.5c1.7-1.1 2.8-2.9 2.8-5.3C19.5 6.1 16.4 3 12 3Z"/><circle cx="9" cy="11" r="1.7"/><circle cx="15" cy="11" r="1.7"/><path d="M12 14v1.6"/><path d="M10 20v-2"/><path d="M14 20v-2"/>',
+};
+const dIcon = (id, size) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${DICON[id]}</svg>`;
+
 const ls = window.localStorage;
 const S = {
   screen: ls.getItem("sys-screen") || "today",
-  status: null, today: null, week: null, weekStart: null, road: null, goals: null, note: null, props: [], chat: [],
+  status: null, today: null, week: null, weekStart: null, road: null, goals: null, note: null, props: [], chat: [], diff: null,
   ui: {
     menu: false, pgOpen: window.innerWidth > 900, layout: ls.getItem("sys-layout") || "side", milesOpen: true,
     cat: "All", pri: "All", sort: "xp", months: null, mAnchor: null, gsel: [], gAnchor: null, view: "week", plus: false,
     asst: false, atab: "chat", sending: false, imp: null, impKind: "new", impOk: false, impBusy: "", impErr: "",
     modal: null, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", loginErr: "",
-    draft: "", qa: "", mval: "",
+    draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: false, diffBusy: false, tip: null,
   },
 };
 
@@ -95,8 +107,14 @@ async function loadAssistant() {
   S.props = props; S.chat = chat;
 }
 
+async function openDiff() {
+  S.ui.diffOpen = true; S.ui.diffPick = (S.status && S.status.difficulty) || "hunter"; S.diff = null; render();
+  S.diff = await api("GET", "/api/difficulty"); render();
+}
+
 async function refresh(withAsst) {
   await loadStatus();
+  if (S.status.season && S.status.goals && !S.status.difficulty && !S.ui.diffSkip && !S.ui.diffOpen) openDiff();
   await loadScreen();
   if (withAsst || S.ui.asst) await loadAssistant();
   render();
@@ -282,16 +300,16 @@ function weekView() {
   const today = todayStr();
   const days = W.days.map((d) => `<div class="win day ${d.date === today ? "today" : ""}"><span class="dn hud">${dLabel(d.date)}</span>
     ${d.tasks.map((t) => `<label class="wtask ${t.done ? "done" : ""}"><span class="r1"><input type="checkbox" data-c="task" data-id="${t.id}" ${t.done ? "checked" : ""}><span>${esc(t.text)}</span></span>
-      <span class="r2"><span>${esc(t.goal || "")}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : "—"}</b></span></label>`).join("")}</div>`).join("");
+      ${t.goal || t.xp > 0 ? `<span class="r2"><span>${esc(t.goal || "")}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</label>`).join("")}</div>`).join("");
   const miles = S.ui.milesOpen
     ? `<section class="miles" aria-label="Weekly milestones"><div class="hd"><span class="hud">Milestones</span><button type="button" class="x" data-a="miles" aria-label="Collapse milestones">›</button></div>
       ${W.milestones.length ? W.milestones.map((m) => `<label class="mile ${m.done ? "done" : ""}"><input type="checkbox" data-c="mile" data-id="${m.id}" ${m.done ? "checked" : ""}><span><span class="a">${esc(m.text)}</span><span class="b">${esc(m.goal)}</span></span></label>`).join("") : `<div class="empty" style="color:var(--gold3)">—</div>`}</section>`
-    : `<button type="button" class="milesrail hud" data-a="miles" aria-label="Open milestones">‹ Milestones</button>`;
+    : `<button type="button" class="milesrail hud" data-a="miles" aria-label="Open milestones"><span class="ar">‹ </span>Milestones</button>`;
   return `<div class="page">
     <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div class="grow"><div class="kicker hud">${MF[start.getMonth()]} · week ${wom} · ${nDone} tasks done</div>
       <h1 class="title hud">${MS[start.getMonth()]} ${start.getDate()} – ${start.getMonth() !== end.getMonth() ? MS[end.getMonth()] + " " : ""}${end.getDate()}</h1></div>
       <div class="wnav"><button class="btn small" data-a="wk" data-d="-7" aria-label="Previous week">‹</button><button class="btn small hud" data-a="wk" data-d="0">This week</button><button class="btn small" data-a="wk" data-d="7" aria-label="Next week">›</button></div></div>
-    <div class="weekgrid ${S.ui.milesOpen ? "" : "closed"}">${days}${miles}</div>
+    <div class="wkwrap"><div class="weekgrid ${S.ui.milesOpen ? "" : "closed"}">${days}${miles}</div></div>
   </div>`;
 }
 
@@ -319,8 +337,16 @@ function roadView() {
     const sel = gsel.includes(r.id);
     const left = Math.max(0, posPct(rg, r.start)), right = Math.min(100, posPct(rg, iso(addDays(pday(r.end), 1))));
     const cls = ["bar", r.priority === "P1" ? "p1" : "", r.done ? "done" : "", sel ? "sel" : "", gsel.length && !sel ? "dim" : ""].join(" ");
+    const steps = (R.steps || {})[r.id] || [];
+    const lane = steps.map((st) => {
+      const a = Math.max(0, posPct(rg, st.start)), b = Math.min(100, posPct(rg, iso(addDays(pday(st.end), 1))));
+      const tip = `<b>${esc(st.text)}</b><br>${st.hours} h · ${ddmm(st.start)} → ${ddmm(st.end)}${st.due ? ` · due ${ddmm(st.due)}` : ""}<br><span class="muted">${st.source === "note" ? "From the note" : "Step proposed by the AI"}</span>`;
+      const late = st.due && st.end > st.due;
+      return `<span class="sb ${st.source === "note" ? "note" : "ai"} ${gsel.length && !sel ? "dim" : ""}" style="left:${a}%;width:calc(${Math.max(0.4, b - a)}% - 2px)" data-tip="${esc(tip)}"></span>`
+        + (st.due ? `<span class="due ${late ? "late" : ""}" style="left:${posPct(rg, st.due)}%" data-tip="${esc(tip)}"></span>` : "");
+    }).join("");
     return `<div class="grow-row"><span class="gname" title="${esc(r.name)}"><b class="hud">${r.priority}</b>${esc(r.name)}</span>
-      <div class="track">${mlines}${nowL >= 0 && nowL <= 100 ? `<span class="now" style="left:${nowL}%"></span>` : ""}
+      <div class="track ${steps.length ? "lane" : ""}">${mlines}${nowL >= 0 && nowL <= 100 ? `<span class="now" style="left:${nowL}%"></span>` : ""}${lane}
         <div class="${cls}" data-bar="${esc(r.id)}" data-s="${r.start}" data-e="${r.end}" style="left:${left}%;width:${Math.max(0.8, right - left)}%" title="${esc(r.name)} · ${ddmm(r.start)} → ${ddmm(r.end)}">
           <span class="h l" data-h="l"></span>${Math.round(100 * r.pct)}%<span class="h r" data-h="r"></span></div></div></div>`;
   }).join("");
@@ -328,13 +354,24 @@ function roadView() {
     ${S.ui.plus ? `<div class="plusmenu win" role="menu">${R.undated.map((u) => `<button type="button" role="menuitem" data-a="place" data-id="${esc(u.id)}"><b class="hud" style="color:var(--accent2)">${u.priority}</b> ${esc(u.name)}</button>`).join("")}</div>` : ""}</div>`;
   // the plan below: milestones of the selected months, filtered by the selected goals
   const vis = (m) => !gsel.length || gsel.includes(m.goal_id);
+  const gname = Object.fromEntries(R.rows.concat(R.undated).map((r) => [r.id, r.name]));
+  // the plan's hours: on the milestones of the goal, or a line of their own where the goal has none
+  const withHours = (items, hours) => {
+    const seen = new Set();
+    const out = items.map((m) => { const first = !seen.has(m.goal_id); seen.add(m.goal_id); return { ...m, h: first ? hours[m.goal_id] : null }; });
+    Object.entries(hours).sort((a, b) => b[1] - a[1]).forEach(([gid, h]) => {
+      if (vis({ goal_id: gid }) && !items.some((m) => m.goal_id === gid)) out.push({ goal_id: gid, goal: gname[gid] || gid, text: "", h, hoursOnly: true });
+    });
+    return out;
+  };
   let cards = [];
   if (S.ui.view === "week") {
     msel.forEach((mi) => {
       const mo = R.months[mi];
       (R.weeks[mo] || []).forEach((w, k) => {
-        const items = R.milestones.filter((m) => m.week === w && vis(m));
-        cards.push({ title: `Week ${k + 1}`, sub: `${MS[+mo.slice(5, 7) - 1]} ${pday(w).getDate()}`, items });
+        const items = withHours(R.milestones.filter((m) => m.week === w && vis(m)), (R.hours || {})[w] || {});
+        const tot = Object.values((R.hours || {})[w] || {}).reduce((a, b) => a + b, 0);
+        cards.push({ title: `Week ${k + 1}`, sub: `${MS[+mo.slice(5, 7) - 1]} ${pday(w).getDate()}${tot ? ` · ${Math.round(tot)} h` : ""}`, items });
       });
     });
   } else {
@@ -342,27 +379,33 @@ function roadView() {
       const mo = R.months[mi];
       const ms = R.milestones.filter((m) => m.month === mo && vis(m));
       const goalsWithMonth = new Set(ms.filter((m) => !m.week).map((m) => m.goal_id));
-      const items = ms.filter((m) => !m.week || !goalsWithMonth.has(m.goal_id));
-      return { title: `${MF[+mo.slice(5, 7) - 1]} ${mo.slice(0, 4)}`, sub: "", items };
+      const hours = (R.month_hours || {})[mo] || {};
+      const items = withHours(ms.filter((m) => !m.week || !goalsWithMonth.has(m.goal_id)), hours);
+      const tot = Object.values(hours).reduce((a, b) => a + b, 0);
+      return { title: `${MF[+mo.slice(5, 7) - 1]} ${mo.slice(0, 4)}`, sub: tot ? `${Math.round(tot)} h` : "", items };
     });
   }
+  const warns = (R.warnings || []).filter((w) => vis(w));
   const title = msel.length === 1 ? `${MF[+R.months[msel[0]].slice(5, 7) - 1]} ${R.months[msel[0]].slice(0, 4)}`
     : `${MS[+R.months[msel[0]].slice(5, 7) - 1]} – ${MF[+R.months[msel[msel.length - 1]].slice(5, 7) - 1]} ${R.months[msel[msel.length - 1]].slice(0, 4)}`;
   const names = Object.fromEntries(R.rows.concat(R.undated).map((r) => [r.id, r.name]));
   return `<div class="page">
-    <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div class="grow">${R.plan_approved ? `<div class="kicker hud">Plan approved on ${ddmm(R.plan_approved)}</div>` : ""}
+    <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div class="grow">${R.plan_approved || R.difficulty ? `<div class="kicker hud">${R.difficulty ? `${MODES[R.difficulty].name} · ` : ""}${R.plan_approved ? `plan approved on ${ddmm(R.plan_approved)}` : "no season plan yet"}</div>` : ""}
       <h1 class="title hud">Season roadmap</h1></div>${plus}</div>
     <section class="win gantt">
       <div class="grow-row head"><span class="hud kicker">Goal</span><div class="months" style="${cols}">${R.months.map((m, i) => `<button type="button" class="mbtn hud ${msel.includes(i) ? "on" : ""}" data-a="month" data-i="${i}">${MS[+m.slice(5, 7) - 1]}</button>`).join("")}</div></div>
       ${rows || `<div class="empty">—</div>`}
     </section>
+    ${warns.length ? `<section class="warns">${warns.map((w) => `<div><b>${esc(gname[w.goal_id] || w.goal_id)}</b> · ${esc(w.text)}</div>`).join("")}</section>` : ""}
     <section id="plan" style="display:flex;flex-direction:column;gap:12px">
       <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 class="sub hud">${title}</h2>
         <span style="font-size:12px;color:var(--muted2)">${gsel.length ? "only: " + gsel.map((id) => esc(names[id] || id)).join(", ") : "all goals"}</span>
         <div class="grow"></div>
         <div class="seg" role="group" aria-label="View">${[["week", "Week"], ["month", "Month"]].map(([k, l]) => `<button type="button" class="hud ${S.ui.view === k ? "on" : ""}" data-a="view" data-k="${k}">${l}</button>`).join("")}</div></div>
       <div class="cards">${cards.map((c) => `<div class="win card"><div class="ch"><b class="hud">${esc(c.title)}</b><span class="kicker">${esc(c.sub)}</span></div>
-        ${c.items.length ? c.items.map((it) => `<div class="mi ${it.done ? "done" : ""}"><span>${esc(it.text)}</span><br><small>${esc(it.goal)}</small></div>`).join("") : `<div class="empty">—</div>`}</div>`).join("")}</div>
+        ${c.items.length ? c.items.map((it) => it.hoursOnly
+          ? `<div class="mi hrs"><small>${esc(it.goal)} · ${it.h} h</small></div>`
+          : `<div class="mi ${it.done ? "done" : ""}"><span>${esc(it.text)}</span><br><small>${esc(it.goal)}${it.h ? ` · ${it.h} h` : ""}</small></div>`).join("") : `<div class="empty">—</div>`}</div>`).join("")}</div>
     </section></div>`;
 }
 
@@ -525,6 +568,9 @@ function settingsView() {
       <div class="meta"><span>${N.exists ? `Note modified ${dtLabel(N.modified)}` : "Note not found"}</span><span>· Last import ${dtLabel(N.last_import)}</span><span>· Last database change ${dtLabel(N.last_change)}</span>
         <div class="grow"></div><button type="button" class="btn primary hud" data-a="impstart" ${N.exists && !S.ui.impBusy ? "" : "disabled"}>Import from note…</button></div></section>
     ${imp}
+    ${S.status.season ? `<section class="win set"><span class="st hud">Difficulty</span>
+      <div class="meta">${S.status.difficulty ? `<span class="dset ${S.status.difficulty}">${dIcon(S.status.difficulty, 18)}<b class="hud">${MODES[S.status.difficulty].name}</b></span><span>· ${MODES[S.status.difficulty].tasks} tasks a day · ${MODES[S.status.difficulty].wh} h a week</span>` : `<span>Not chosen</span>`}
+        <div class="grow"></div><button type="button" class="btn small hud" data-a="diff">${S.status.difficulty ? "Change…" : "Choose…"}</button></div></section>` : ""}
     <section class="win set"><div style="display:flex;align-items:center;gap:10px"><span class="st hud grow">Backup</span><button type="button" class="btn small hud" data-a="backup">Back up now</button></div>
       <div class="meta">Daily at ${esc(N.backup_at)} · keeps the last ${N.keep} · one more before every import</div>
       <div class="blist">${N.backups.slice(0, 12).map((b) => `<div><span class="grow">${dtLabel(b.at)} · ${esc(b.label)}</span><button type="button" class="btn small" data-a="restore" data-k="${esc(b.name)}">Restore</button></div>`).join("") || "—"}</div></section>
@@ -622,6 +668,7 @@ function overlays() {
         <div class="right"><button type="button" class="btn" data-a="mclose">Cancel</button><button type="button" class="btn primary hud" data-a="mok">${esc(md.ok || "Confirm")}</button></div></div></div>`;
     }
   }
+  if (S.ui.diffOpen) out += diffView();
   const lv = S.ui.lvQueue[0];
   if (lv) {
     const sparks = Array.from({ length: 14 }, (_, i) => `<span class="spark" style="left:${20 + i * 4.5}%;animation-duration:${1.6 + (i % 5) * 0.35}s;animation-delay:${(i * 0.17).toFixed(2)}s"></span>`).join("");
@@ -638,6 +685,36 @@ function overlays() {
   }
   if (S.ui.toast) out += `<div class="win toast" role="status">${esc(S.ui.toast)}</div>`;
   return out;
+}
+
+// ------------------------------------------------------------------ difficulty
+const monthYear = (s) => { const d = pday(s); return `${MS[d.getMonth()]} ${d.getFullYear()}`; };
+
+function diffView() {
+  const D = S.diff, pick = S.ui.diffPick, cur = S.status.difficulty;
+  const by = (m) => !D ? `<span class="spin"></span>` : D.estimating || D.missing ? `<span class="spin"></span>` : m.p1_by ? monthYear(m.p1_by) : "—";
+  const modes = D ? D.modes : Object.entries(MODES).map(([id, m]) => ({ id, name: m.name, rank: "", desc: "", tasks: m.tasks, n: 0, focus: "", rest: "" }));
+  const cards = modes.map((m) => {
+    const on = m.id === pick;
+    return `<button type="button" class="dm ${m.id} ${on ? "on" : ""}" data-a="dpick" data-k="${m.id}" aria-pressed="${on}">
+      <span class="dtop"><span class="dbadge">${dIcon(m.id, 40)}</span>${on ? `<span class="dchip hud">Selected</span>` : ""}</span>
+      <span class="dnm"><span class="dname hud">${esc(m.name)}</span><span class="drank hud">${esc(m.rank)}</span></span>
+      <span class="ddesc">${esc(m.desc)}</span>
+      <span class="dload"><span class="dlr"><span class="hud dl">Tasks per day</span><span class="hud dv">${esc(m.tasks)}</span></span>
+        <span class="pips">${Array.from({ length: 8 }, (_, i) => `<span class="${i < m.n ? "on" : ""}"></span>`).join("")}</span></span>
+      <span class="dstats"><span><span class="hud dl">Focus</span><b class="hud">${esc(m.focus)}</b></span><span><span class="hud dl">Rest days</span><b class="hud">${esc(m.rest)}</b></span>
+        <span><span class="hud dl">P1 goals by</span><b class="hud dc">${by(m)}</b></span></span></button>`;
+  }).join("");
+  const name = MODES[pick].name, busy = S.ui.diffBusy ? "disabled" : "";
+  const foot = !cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Begin as ${name}</button>`
+    : pick === cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Replan as ${name}</button>`
+    : `<button type="button" class="btn hud dsw" data-a="dgo" data-plan="0" ${busy}>Switch to ${name}</button><button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Switch and replan</button>`;
+  return `<div class="diffo" role="dialog" aria-modal="true" aria-label="Choose your difficulty"><div class="dwrap">
+    <button type="button" class="dx" data-a="dclose" aria-label="Close">×</button>
+    <div class="dhead"><span class="hud dk">[ System ]</span><h1 class="hud dt">Choose your difficulty</h1>
+      ${D && D.season ? `<span class="hud ds">Season ${D.season} · ${D.goals} goals</span>` : ""}</div>
+    <div class="dgrid">${cards}</div>
+    <div class="dbtm">${foot}</div></div></div>`;
 }
 
 // ------------------------------------------------------------------ measure parsing
@@ -744,10 +821,23 @@ const A = {
     S.ui.impBusy = "Backing up and importing…"; render();
     try {
       const r = await api("POST", `/api/import/${S.ui.imp.id}/apply`, { confirm: true }); S.ui.imp = null; S.ui.impErr = "";
-      toast(r.plan_job && r.plan_job.job ? "Imported · the month plan is being prepared" : "Imported");
+      toast(r.plan_job && r.plan_job.job ? "Imported · the season plan is being prepared" : "Imported");
+      if (r.choose_difficulty) S.ui.diffSkip = false;
     }
     catch (e) { S.ui.impErr = e.message; }
     S.ui.impBusy = ""; S.road = null; S.goals = null; await refresh();
+  }),
+  dpick: (el) => { S.ui.diffPick = el.dataset.k; render(); },
+  dclose: () => { S.ui.diffOpen = false; S.ui.diffSkip = true; render(); },
+  diff: () => guard(openDiff),
+  dgo: (el) => guard(async () => {
+    S.ui.diffBusy = true; render();
+    try {
+      const r = await api("POST", "/api/difficulty", { mode: S.ui.diffPick, plan: el.dataset.plan === "1" });
+      S.ui.diffOpen = false;
+      toast(r.plan_job && r.plan_job.job ? `${MODES[S.ui.diffPick].name} · the season plan is being prepared` : r.plan_job && r.plan_job.error ? r.plan_job.error : `Difficulty: ${MODES[S.ui.diffPick].name}`);
+    } finally { S.ui.diffBusy = false; }
+    S.road = null; await refresh();
   }),
   backup: () => guard(async () => { await api("POST", "/api/backups"); S.note = await api("GET", "/api/note"); render(); }),
   restore: (el) => {
@@ -806,6 +896,7 @@ document.addEventListener("keydown", (e) => {
   if (e.target.id === "draft" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); }
   if (e.key === "Escape") {
     if (S.ui.lvQueue.length) return lvClose();
+    if (S.ui.diffOpen) { S.ui.diffOpen = false; S.ui.diffSkip = true; return render(); }
     if (S.ui.modal) { S.ui.modal = null; render(); } else if (S.ui.asst) { S.ui.asst = false; render(); } else if (S.ui.menu) { S.ui.menu = false; render(); }
   }
 });
@@ -856,7 +947,28 @@ window.addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz
 setInterval(() => {
   if (!S.status || document.hidden || S.ui.hold || S.ui.lvQueue.length || drag) return;
   if ((S.status.jobs && S.status.jobs.length) || S.ui.asst) guard(async () => { await loadStatus(); if (S.ui.asst && !S.ui.sending) await loadAssistant(); render(); });
+  if (S.ui.diffOpen && S.diff && (S.diff.estimating || S.diff.missing)) guard(async () => { S.diff = await api("GET", "/api/difficulty"); render(); });
 }, 12000);
+
+// tooltips of the roadmap steps: [data-tip] shows its text near the pointer
+function showTip(el, x, y) {
+  let t = document.getElementById("tip");
+  if (!t) { t = document.createElement("div"); t.id = "tip"; t.className = "win tip"; t.setAttribute("role", "tooltip"); document.body.appendChild(t); }
+  t.innerHTML = el.dataset.tip;
+  t.style.display = "block";
+  const w = t.offsetWidth, h = t.offsetHeight;
+  t.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x + 12)) + "px";
+  t.style.top = (y + h + 24 > window.innerHeight ? y - h - 12 : y + 16) + "px";
+}
+function hideTip() { const t = document.getElementById("tip"); if (t) t.style.display = "none"; }
+document.addEventListener("pointermove", (e) => {
+  const el = e.target.closest && e.target.closest("[data-tip]");
+  if (el && e.pointerType === "mouse") showTip(el, e.clientX, e.clientY); else if (e.pointerType === "mouse") hideTip();
+});
+document.addEventListener("pointerdown", (e) => {
+  const el = e.target.closest && e.target.closest("[data-tip]");
+  if (el && e.pointerType !== "mouse") { showTip(el, e.clientX, e.clientY); clearTimeout(hideTip.t); hideTip.t = setTimeout(hideTip, 2600); }
+});
 
 async function start() {
   render();
