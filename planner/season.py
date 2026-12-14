@@ -16,9 +16,9 @@ import calendar
 from datetime import date, timedelta
 
 MODES = {
-    "wanderer": {"name": "Wanderer", "rank": "Steady pace", "tasks": (2, 3), "hours": 2.0, "rest": (5, 6),
+    "wanderer": {"name": "Steady", "rank": "Calm pace", "tasks": (2, 3), "hours": 2.0, "rest": (5, 6),
                  "desc": "Light days with room to breathe. Goals arrive on a calm, sustainable schedule."},
-    "hunter": {"name": "Hunter", "rank": "Full days", "tasks": (4, 5), "hours": 4.0, "rest": (6,),
+    "hunter": {"name": "Intense", "rank": "Full days", "tasks": (4, 5), "hours": 4.0, "rest": (6,),
                "desc": "Full, focused days. Every goal lands weeks earlier, evenings stay yours."},
     "brutal": {"name": "Brutal", "rank": "No mercy", "tasks": (6, 8), "hours": 6.0, "rest": (),
                "desc": "Every day packed to the limit. The fastest route to every goal, with no slack."},

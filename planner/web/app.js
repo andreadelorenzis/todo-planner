@@ -20,8 +20,8 @@ const SPARKLE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" str
 const BURGER = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
 
 const MODES = {
-  wanderer: { name: "Wanderer", tasks: "2–3", wh: 10 },
-  hunter: { name: "Hunter", tasks: "4–5", wh: 24 },
+  wanderer: { name: "Steady", tasks: "2–3", wh: 10 },
+  hunter: { name: "Intense", tasks: "4–5", wh: 24 },
   brutal: { name: "Brutal", tasks: "6–8", wh: 42 },
 };
 const DICON = {
@@ -40,7 +40,7 @@ const S = {
     cat: "All", pri: "All", sort: "xp", months: null, mAnchor: null, gsel: [], gAnchor: null, view: "week", plus: false,
     asst: false, atab: "chat", sending: false, imp: null, impKind: "new", impOk: false, impBusy: "", impErr: "",
     modal: null, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", loginErr: "",
-    draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: false, diffBusy: false, tip: null,
+    draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: true, diffBusy: false, tip: null,
   },
 };
 
@@ -108,7 +108,7 @@ async function loadAssistant() {
 }
 
 async function openDiff() {
-  S.ui.diffOpen = true; S.ui.diffPick = (S.status && S.status.difficulty) || "hunter"; S.diff = null; render();
+  S.ui.diffOpen = true; S.ui.diffFresh = true; setTimeout(() => { S.ui.diffFresh = false; }, 400); S.ui.diffPick = (S.status && S.status.difficulty) || "hunter"; S.diff = null; render();
   S.diff = await api("GET", "/api/difficulty"); render();
 }
 
@@ -706,10 +706,10 @@ function diffView() {
         <span><span class="hud dl">P1 goals by</span><b class="hud dc">${by(m)}</b></span></span></button>`;
   }).join("");
   const name = MODES[pick].name, busy = S.ui.diffBusy ? "disabled" : "";
-  const foot = !cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Begin as ${name}</button>`
-    : pick === cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Replan as ${name}</button>`
+  const foot = !cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Start on ${name}</button>`
+    : pick === cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Replan on ${name}</button>`
     : `<button type="button" class="btn hud dsw" data-a="dgo" data-plan="0" ${busy}>Switch to ${name}</button><button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Switch and replan</button>`;
-  return `<div class="diffo" role="dialog" aria-modal="true" aria-label="Choose your difficulty"><div class="dwrap">
+  return `<div class="diffo ${S.ui.diffFresh ? "fresh" : ""}" role="dialog" aria-modal="true" aria-label="Choose your difficulty"><div class="dwrap">
     <button type="button" class="dx" data-a="dclose" aria-label="Close">×</button>
     <div class="dhead"><span class="hud dk">[ System ]</span><h1 class="hud dt">Choose your difficulty</h1>
       ${D && D.season ? `<span class="hud ds">Season ${D.season} · ${D.goals} goals</span>` : ""}</div>

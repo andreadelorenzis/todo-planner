@@ -7,6 +7,7 @@
 - plan_month / plan_week: weekly milestones and daily tasks within the weeks' hours and the daily load
 - classify_todo: goal and difficulty of an ad-hoc todo
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 from datetime import date, timedelta
@@ -131,6 +132,25 @@ def estimate_goals(note_goals: list[dict]) -> tuple[dict, str | None]:
     """{key: estimate} for the goals; falls back to heuristics (and says why) when Claude fails."""
     if not note_goals:
         return {}, None
+    if len(note_goals) > 12:
+        # whole categories together (dependencies are mostly within one), at most ~12 goals a call, in parallel
+        chunks, cur = [], []
+        for cat in dict.fromkeys(g["category"] for g in note_goals):
+            part = [g for g in note_goals if g["category"] == cat]
+            if cur and len(cur) + len(part) > 12:
+                chunks.append(cur); cur = []
+            cur += part
+        chunks.append(cur)
+        if len(chunks) > 1:
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                outs = list(ex.map(lambda c: _estimate_chunk(c, note_goals), chunks))
+            result = {k: v for r, _ in outs for k, v in r.items()}
+            warns = [w for _, w in outs if w]
+            return result, ("; ".join(dict.fromkeys(warns)) if warns else None)
+    return _estimate_chunk(note_goals, note_goals)
+
+
+def _estimate_chunk(note_goals: list[dict], all_goals: list[dict]) -> tuple[dict, str | None]:
     today = config.today()
     lines = goal_lines(note_goals)
     contexts = {g["category"]: g["context"] for g in note_goals if g.get("context")}
@@ -141,7 +161,7 @@ def estimate_goals(note_goals: list[dict]) -> tuple[dict, str | None]:
         out = claude.ask(ESTIMATE_SYSTEM, prompt, ESTIMATE_SCHEMA)
         got = {e["key"]: e for e in out.get("goals", []) if isinstance(e, dict) and e.get("key")}
         result, missing = {}, 0
-        keys = {g["key"] for g in note_goals}
+        keys = {g["key"] for g in all_goals}
         for g in note_goals:
             e = got.get(g["key"])
             if e is None:

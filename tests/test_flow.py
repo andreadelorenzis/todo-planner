@@ -241,7 +241,7 @@ def test_season_plan_flow(monkeypatch):
     assert [s["source"] for s in master["steps"]] == ["note", "note", "ai"]     # the forgotten note step is back
     assert master["steps"][1]["due"] == "2031-02-20"
     payload = ai.plan_season()
-    # the week's tasks fit the daily load: never on the rest day (Sunday for Hunter), at most 5 a day
+    # the week's tasks fit the daily load: never on the rest day (Sunday for Intense), at most 5 a day
     days = [t["day"] for t in payload["tasks"]]
     assert all(date.fromisoformat(d).weekday() != 6 for d in days)
     assert max(days.count(d) for d in days) <= SP.MODES["hunter"]["tasks"][1]

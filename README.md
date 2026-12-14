@@ -38,8 +38,8 @@ Dopo il primo import scegli la **difficoltà**, cioè il carico di ogni giorno (
 
 | | attività al giorno | ore al giorno | riposo |
 |---|---|---|---|
-| Wanderer | 2–3 | ~2 | sabato e domenica |
-| Hunter | 4–5 | ~4 | domenica |
+| Steady | 2–3 | ~2 | sabato e domenica |
+| Intense | 4–5 | ~4 | domenica |
 | Brutal | 6–8 | ~6 | nessuno |
 
 Poi il piano si fa in quest'ordine (`planner/season.py` per i conti, `planner/ai.py` per i testi):

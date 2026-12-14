@@ -347,7 +347,8 @@ details.full ul{margin:4px 0;padding-left:18px}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms !important;transition-duration:.01ms !important}}
 
 /* difficulty */
-.diffo{position:fixed;inset:0;z-index:70;overflow-y:auto;background:radial-gradient(ellipse at 50% 0%,rgba(11,29,63,.98) 0%,rgba(4,6,13,.98) 70%);animation:dimin 250ms ease-out}
+.diffo{position:fixed;inset:0;z-index:70;overflow-y:auto;background:radial-gradient(ellipse at 50% 0%,rgba(11,29,63,.98) 0%,rgba(4,6,13,.98) 70%)}
+.diffo.fresh{animation:dimin 250ms ease-out}
 .dwrap{position:relative;max-width:1300px;margin:0 auto;padding:48px 32px 40px;display:flex;flex-direction:column;align-items:center;gap:32px}
 .dx{position:absolute;top:16px;right:16px;width:44px;height:44px;border-radius:6px;border:1px solid var(--line2);background:transparent;color:var(--muted2);font-size:24px;cursor:pointer}
 .dhead{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
@@ -376,8 +377,9 @@ details.full ul{margin:4px 0;padding-left:18px}
 .pips span{height:10px;border-radius:2px;background:rgba(79,195,255,.12)}
 .pips span.on{background:var(--c);box-shadow:0 0 8px rgba(var(--rgb),.6)}
 .dstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-.dstats>span{display:flex;flex-direction:column;gap:3px;padding:10px 12px;background:rgba(79,195,255,.06);border:1px solid rgba(79,195,255,.18);border-radius:4px}
-.dstats b{font-size:20px;font-weight:700;color:var(--white);white-space:nowrap}
+.dstats>span{display:flex;flex-direction:column;gap:3px;padding:10px 10px;background:rgba(79,195,255,.06);border:1px solid rgba(79,195,255,.18);border-radius:4px}
+.dstats>span{min-width:0}
+.dstats b{font-size:clamp(15px,1.6vw,20px);font-weight:700;color:var(--white);white-space:nowrap}
 .dstats b.dc{color:var(--c)}
 .dbtm{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;width:100%}
 .dgo{--c:#FFC861;--rgb:255,200,97;min-width:300px;height:56px;padding:0 32px;font-size:19px;font-weight:700;letter-spacing:.14em;color:#04060D;border:none;background:var(--c);box-shadow:0 0 32px rgba(var(--rgb),.55)}

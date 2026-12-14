@@ -116,8 +116,9 @@ def preview() -> dict:
     new_season = season_cur is not None and season_new != season_cur
     existing = [] if new_season else game.goals()
     pairs, new, gone = notes.match(parsed["goals"], existing)
-    # the AI estimates the new goals and the changed ones; the unchanged keep what was approved
-    to_estimate = [g for g in parsed["goals"] if g["key"] not in pairs or pairs[g["key"]].get("hash") != g["hash"]]
+    # the AI estimates the new goals and the changed ones; the unchanged keep what was approved, unless they have no plan yet
+    to_estimate = [g for g in parsed["goals"] if g["key"] not in pairs or pairs[g["key"]].get("hash") != g["hash"]
+                   or not pairs[g["key"]].get("plan")]
     estimates, warning = ai.estimate_goals(to_estimate)
     rows, row_keys, new_items, changed_items, skipped = [], [], [], [], []
     used_ids = {g["id"] for g in db.q("SELECT id FROM goals")}
