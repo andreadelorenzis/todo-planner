@@ -1,74 +1,64 @@
-"""Scheduled jobs inside the container (instead of systemd timers):
-day plan at DAY_PLAN_AT, evening close at CLOSE_AT, week plan on Sunday at WEEK_PLAN_AT.
-A job whose time has passed runs once that day, also at start-up: if the PC was off at 7:30 the plan is made when
-it comes back on, as long as it is still the same day. The last runs are in jobs.json.
+"""Scheduled jobs (a thread in the server). A job missed because the PC was off runs at start-up, if it is still
+the same day.
+
+- daily backup at BACKUP_AT
+- on the 1st of the month at MONTH_PLAN_AT: the AI prepares the month plan (a proposal)
+- on Sunday at WEEK_PLAN_AT: the AI prepares the plan of the next week (a proposal), if that week is empty
+- every morning at MORNING_AT: a push with today's quests
 """
 import threading
-import time as _time
-from datetime import datetime
+import traceback
+from datetime import timedelta
 
-from . import config, plan, push, store
-
-TICK_S = 30
+from . import backup, config, db, game, push, tools
 
 
-def due(now: datetime, jobs: dict) -> list[str]:
-    today = now.date().isoformat()
-    out = []
-    if now.time() >= plan._hm(config.DAY_PLAN_AT) and now.time() < plan._hm(config.CLOSE_AT) \
-            and jobs.get("day") != today:
-        out.append("day")
-    if now.time() >= plan._hm(config.CLOSE_AT) and jobs.get("close") != today:
-        out.append("close")
-    if now.weekday() == 6 and now.time() >= plan._hm(config.WEEK_PLAN_AT) and jobs.get("week") != today:
-        out.append("week")
-    return out
+def _due(at: str, key: str, stamp: str) -> bool:
+    hh, mm = (int(x) for x in at.split(":"))
+    n = config.now()
+    return (n.hour, n.minute) >= (hh, mm) and db.kv_get(key) != stamp
 
 
-def _day_job():
-    p = plan.make_day_plan()
-    must = [b["titolo"] for b in p["blocchi"] if b["fascia"] == "da_fare"]
-    body = " · ".join(f"[!] {t}" for t in must) or p.get("nota") or "niente da pianificare oggi"
-    push.notify("il piano di oggi", body, "/", "day")
-
-
-def _close_job():
-    c = plan.close_day()
-    qs = [q for q in store.day(config.now().date()).get("questions", []) if not q.get("risposta")]
-    body = c["riepilogo"] + (f" · {len(qs)} {'domanda' if len(qs) == 1 else 'domande'}" if qs else "")
-    push.notify("chiusura della giornata", body, "/#/week" if qs else "/", "close")
-
-
-def _week_job():
-    w = plan.make_week_plan()
-    push.notify("il piano della settimana", w.get("nota") or w.get("fase") or "pronto", "/#/week", "week")
-
-
-# scheduled jobs notify the devices; the plans asked from the PWA or `todo` do not
-JOBS = {"day": _day_job, "close": _close_job, "week": _week_job}
-
-
-def tick(now: datetime | None = None) -> list[str]:
-    now = now or config.now()
-    jobs = store.load("jobs.json")
-    started = []
-    for name in due(now, jobs):
-        if plan.run_async(name, JOBS[name]):
-            store.update(lambda j: {**j, name: now.date().isoformat()}, "jobs.json")
-            started.append(name)
-    return started
-
-
-def _loop(stop: threading.Event) -> None:
-    while not stop.is_set():
-        try:
-            tick()
-        except Exception as e:
-            print(f"[scheduler] {e!r}", flush=True)
-        stop.wait(TICK_S)
+def tick() -> None:
+    today = config.today()
+    if _due(config.BACKUP_AT, "job_backup", today.isoformat()):
+        db.kv_set("job_backup", today.isoformat())
+        if db.kv_get("season") is not None:
+            backup.create("daily")
+    if game.season() is None:
+        return
+    month = today.strftime("%Y-%m")
+    if today.day == 1 and _due(config.MONTH_PLAN_AT, "job_month_plan", month):
+        db.kv_set("job_month_plan", month)
+        has = db.q1("SELECT COUNT(*) n FROM milestones WHERE month=?", (month,))["n"]
+        if not has:
+            tools.start_plan_job("month", month, "", "system")
+    if today.weekday() == 6 and _due(config.WEEK_PLAN_AT, "job_week_plan", today.isoformat()):
+        db.kv_set("job_week_plan", today.isoformat())
+        nxt = game.monday(today) + timedelta(days=7)
+        has = db.q1("SELECT COUNT(*) n FROM tasks WHERE day>=? AND day<=?",
+                    (nxt.isoformat(), (nxt + timedelta(days=6)).isoformat()))["n"]
+        if not has:
+            tools.start_plan_job("week", nxt.isoformat(), "", "system")
+    if _due(config.MORNING_AT, "job_morning", today.isoformat()):
+        db.kv_set("job_morning", today.isoformat())
+        tasks = [t for t in game.today_view(today)["tasks"] if not t["done"]]
+        if tasks:
+            xp = sum(t["xp"] for t in tasks)
+            push.notify("Quest info", f"{len(tasks)} quests today · +{xp} XP available\n"
+                        + "\n".join(t["text"] for t in tasks[:5]), url="/", tag="morning")
 
 
 def start() -> threading.Event:
     stop = threading.Event()
-    threading.Thread(target=_loop, args=(stop,), name="scheduler", daemon=True).start()
+
+    def loop():
+        while not stop.is_set():
+            try:
+                tick()
+            except Exception:
+                traceback.print_exc()
+            stop.wait(60)
+
+    threading.Thread(target=loop, daemon=True, name="scheduler").start()
     return stop
