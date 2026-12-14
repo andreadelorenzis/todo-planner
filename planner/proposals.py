@@ -5,17 +5,21 @@ Kinds and payloads:
   add_todo      {text, day?, goal_id?, minutes?, difficulty?, metric_delta?}
   update_task   {task_id, text?, day?, goal_id?, minutes?, difficulty?, metric_delta?}
   delete_task   {task_id}
-  week_plan     {week, tasks: [...], milestones: [...], work_left: [...], summary}
-  month_plan    {month, week, weeks, tasks, milestones, work_left, spans, summary}
+  week_plan     {week, tasks: [...], milestones: [...], work_left: [...], summary, plan?, difficulty?}
+  month_plan    {month, week, weeks, tasks, milestones, work_left, spans, summary, plan?, difficulty?}
+  season_plan   {season, difficulty, plan, month_milestones, + the fields of month_plan for the current month}
+                plan = the packer's result (planner/season.py): hours per goal and week, steps, spans
   set_goal      {goal_id, start?, end?, complexity?, work_left?, name?, metric_start?, metric_target?}
   measure       {goal_id, value, note?}
   complete_goal {goal_id, completed}
 """
 from datetime import date, timedelta
 
-from . import config, db, game, progression as P
+from . import config, db, game, progression as P, season as SP
 
-KINDS = ("add_todo", "update_task", "delete_task", "week_plan", "month_plan", "set_goal", "measure", "complete_goal")
+KINDS = ("add_todo", "update_task", "delete_task", "week_plan", "month_plan", "season_plan", "set_goal", "measure",
+         "complete_goal")
+PLANS = ("week_plan", "month_plan", "season_plan")
 SOURCES = {"chat": "from chat", "mcp": "via MCP", "system": "scheduled plan", "todo": "new todo"}
 
 
@@ -82,7 +86,9 @@ def validate(kind: str, p: dict) -> dict:
                 raise ProposalError("giorno non valido (YYYY-MM-DD)")
             if p.get("difficulty") is not None:
                 p["difficulty"] = game.normalize_difficulty(p["difficulty"])
-    elif kind in ("week_plan", "month_plan"):
+    elif kind in PLANS:
+        for m in p.get("month_milestones") or []:
+            _goal(m.get("goal_id"))
         for t in p.get("tasks") or []:
             _goal(t.get("goal_id"))
             if not game.parse_day(t.get("day")):
@@ -157,12 +163,15 @@ def describe(kind: str, p: dict) -> tuple[str, list[dict]]:
             xp = _xp_preview(gid, d, p.get("metric_delta", t.get("metric_delta")), d if t.get("goal_id") != gid else 0)
             rows.append({"what": "XP", "from": "", "to": f"+{xp} XP"})
         return f"Change “{t['text']}”", rows
-    if kind in ("week_plan", "month_plan"):
+    if kind in PLANS:
         if kind == "week_plan":
             wk = game.parse_day(p["week"])
             title = f"Plan the week {wk.strftime('%d/%m')} – {(wk + timedelta(days=6)).strftime('%d/%m')}"
-        else:
+        elif kind == "month_plan":
             title = f"Plan {game.month_label(p['month'])}"
+        else:
+            title = f"Plan the season {p.get('season') or ''}".strip()
+            rows += _season_rows(p)
         old_open = db.q("SELECT COUNT(*) n FROM tasks WHERE day>=? AND day<=? AND done_at IS NULL AND source='plan'",
                         _range(p))[0]["n"]
         rows.append({"what": "Tasks", "from": f"{old_open} open", "to": f"{len(p.get('tasks') or [])} new"})
@@ -202,6 +211,26 @@ def describe(kind: str, p: dict) -> tuple[str, list[dict]]:
             [{"what": "Status", "from": "open" if p["completed"] else "completed",
               "to": "completed" if p["completed"] else "open"}]
     return kind, rows
+
+
+def _season_rows(p: dict) -> list[dict]:
+    plan = p.get("plan") or {}
+    m = SP.mode(p.get("difficulty"))
+    names = {g["id"]: g["name"] for g in game.goals()}
+    rows = [{"what": "Difficulty", "from": "", "to": f"{m['name']} · {plan.get('week_hours', 0):g} h a week"},
+            {"what": "P1 goals by", "from": "", "to": _day_label(plan.get("p1_by")) if plan.get("p1_by") else "not all in the season"}]
+    months = {}
+    for x in p.get("month_milestones") or []:
+        months[x["month"]] = months.get(x["month"], 0) + 1
+    if months:
+        rows.append({"what": "Month milestones", "from": "", "to": " · ".join(
+            f"{game.MONTHS[int(mo[5:7]) - 1][:3]} {n}" for mo, n in sorted(months.items()))})
+    for gid, f in sorted((plan.get("finish") or {}).items(), key=lambda x: x[1] or "9999"):
+        if f:
+            rows.append({"what": names.get(gid, gid), "from": "", "to": f"done by {_day_label(f)}"})
+    for w in plan.get("warnings") or []:
+        rows.append({"what": "⚠ " + names.get(w["goal_id"], w["goal_id"]), "from": "", "to": w["text"]})
+    return rows
 
 
 def _range(p: dict) -> tuple[str, str]:
@@ -261,7 +290,21 @@ def _apply(kind: str, p: dict, ch: db.Change) -> None:
         if t["done_at"]:
             raise ProposalError("l'attività è stata fatta nel frattempo")
         ch.delete("tasks", t["id"])
-    elif kind in ("week_plan", "month_plan"):
+    elif kind in PLANS:
+        if kind == "season_plan":
+            first = config.today().strftime("%Y-%m")
+            for m in db.q("SELECT id FROM milestones WHERE week IS NULL AND done_at IS NULL AND month>=?", (first,)):
+                ch.delete("milestones", m["id"])
+            for m in p.get("month_milestones") or []:
+                ch.insert("milestones", {"goal_id": m["goal_id"], "month": m["month"], "week": None, "text": m["text"],
+                                         "created_at": game.now_iso()})
+        if p.get("plan"):
+            ch.insert("season_plans", {"created_at": game.now_iso(), "difficulty": p.get("difficulty"),
+                                       "payload": {"season": game.season(), "plan": p["plan"]}})
+            for gid, sp in (p["plan"].get("spans") or {}).items():
+                g = game.goal(gid)
+                if g and (g.get("start"), g.get("end")) != (sp["start"], sp["end"]):
+                    ch.update("goals", gid, {"start": sp["start"], "end": sp["end"]})
         a, b = _range(p) if kind == "week_plan" else _range({"week": p["week"]})
         # the open planned tasks of the week give way to the new ones; done tasks and own todos stay
         start = max(a, config.today().isoformat())
@@ -285,7 +328,7 @@ def _apply(kind: str, p: dict, ch: db.Change) -> None:
                 open_sum = db.q1("SELECT COALESCE(SUM(difficulty),0) s FROM tasks WHERE goal_id=? AND done_at IS NULL",
                                  (w["goal_id"],))["s"]
                 ch.update("goals", w["goal_id"], {"work_left": int(w["work_left"]) + int(open_sum or 0)})
-        for s in p.get("spans") or []:
+        for s in p.get("spans") or [] if not p.get("plan") else []:
             g = game.goal(s["goal_id"])
             if g and not (g.get("start") and g.get("end")):
                 ch.update("goals", s["goal_id"], {"start": s["start"], "end": s["end"]})

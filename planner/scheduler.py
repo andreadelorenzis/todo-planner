@@ -2,7 +2,8 @@
 the same day.
 
 - daily backup at BACKUP_AT
-- on the 1st of the month at MONTH_PLAN_AT: the AI prepares the month plan (a proposal)
+- on the 1st of the month at MONTH_PLAN_AT: the AI prepares the month plan (a proposal): weekly milestones within
+  the hours of the season plan, recomputed from the work done
 - on Sunday at WEEK_PLAN_AT: the AI prepares the plan of the next week (a proposal), if that week is empty
 - every morning at MORNING_AT: a push with today's quests
 """
@@ -30,7 +31,7 @@ def tick() -> None:
     month = today.strftime("%Y-%m")
     if today.day == 1 and _due(config.MONTH_PLAN_AT, "job_month_plan", month):
         db.kv_set("job_month_plan", month)
-        has = db.q1("SELECT COUNT(*) n FROM milestones WHERE month=?", (month,))["n"]
+        has = db.q1("SELECT COUNT(*) n FROM milestones WHERE month=? AND week IS NOT NULL", (month,))["n"]
         if not has:
             tools.start_plan_job("month", month, "", "system")
     if today.weekday() == 6 and _due(config.WEEK_PLAN_AT, "job_week_plan", today.isoformat()):
