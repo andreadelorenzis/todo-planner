@@ -9,9 +9,11 @@ const typeBadge = (t) => badge(TYPE[t] || t, t === "challenge" ? "gold" : "n");
 const priBadge = (p) => `<span class="pri hud ${p}">${p}</span>`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const unitN = (n, u) => `${n} ${n === 1 ? u : UNIT[u]}`;
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const num1 = (v) => String(Math.round(v * 10) / 10);
 const daysBetween = (a, b) => Math.round((pday(b) - pday(a)) / 864e5);
 const gurl = (id, rest = "") => `/api/goals/${encodeURIComponent(id)}${rest}`;
+const APPN = { health: "Health Tracker", expenses: "Expense Tracker" };
 const PAUSE = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9FB3D9" stroke-width="3" stroke-linecap="round" style="flex:none"><path d="M8 6v12M16 6v12"/></svg>';
 const BELL = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 20a2 2 0 0 0 3.4 0"/></svg>';
 
@@ -124,7 +126,7 @@ function whyModal() {
   return `<h2 class="hud mt">Why am I seeing this page?</h2>
     <p>These goals are missing something the System needs to plan them. Fix them here and they join your season. Your note is never changed.</p>
     <div class="hud msub">A SMART goal is</div>${dl([["Specific", "says exactly what you want"], ["Measurable", "has a number or a clear result"], ["Achievable", "fits the time you have"], ["Relevant", "matters to you, so it is never checked"], ["Time-bound", "has a deadline"]])}
-    <div class="hud msub">Goal types</div>${dl([["Planned", "hours of work, split into tasks: a certification"], ["Tracked", "a value you update, no tasks: your neck size"], ["Challenge", "the same thing for days, weeks or months in a row"], ["Checklist", "a few steps to tick, or just one: a trip, an appointment"]])}
+    <div class="hud msub">Goal types</div>${dl([["Planned", "hours of work, split into tasks: a certification"], ["Tracked", "a value you update, no tasks: your neck size"], ["Challenge", "the same thing for days, weeks or months, in a row or in total"], ["Checklist", "a few steps to tick, or just one: a trip, an appointment"]])}
     <div class="right"><button type="button" class="btn l primary hud" data-a="mclose" data-autofocus>Got it</button></div>`;
 }
 
@@ -145,6 +147,8 @@ function goalPage() {
     if (T && T.no_recent) bs.push(badge("No recent data", "gold"));
     else if (T && T.ahead) bs.push(badge(`${plural(Math.abs(T.ahead), "day")} ${T.ahead > 0 ? "ahead" : "behind"}`, T.ahead > 0 ? "green" : "red"));
   }
+  if (g.source) bs.push(badge(APPN[g.source.app]));
+  if (g.source && !closed && g.sync && g.sync.error) bs.push(badge(g.sync.error, "red"));
   const end = closed ? kpi(g.failed ? "Failed" : "Completed", ddmm(g.closed_on), g.failed ? "dn" : "up") : "";
   const exp = closed ? "" : kpi("Expected", g.expected ? ddmm(g.expected) : "—", g.late ? "dn" : "");
   const dl = kpi("Deadline", ddmm(g.deadline) || "—"), xp = kpi("XP", `${fmtN(g.xp)} / ${fmtN(g.max)}`, "xpc", g.stats);
@@ -160,7 +164,8 @@ function goalPage() {
       + (closed ? "" : kpi("Next check-in", ddmm(T.next) || "—", "gd")) + dl + xp;
     chart = trackChart(g);
   } else if (t === "challenge") {
-    ks = end + kpi("Streak", `${C.streak} / ${C.count}`, "gd") + kpi("Best", C.best) + kpi("Attempts", C.runs.length) + exp + dl + xp;
+    ks = end + (C.now && !closed ? kpi(`This ${C.unit}`, C.now, g.source.max && g.sync.value > g.source.max ? "dn" : "", g.sync.to ? `to ${ddmm(g.sync.to)}` : "") : "") + (C.total ? kpi(cap(UNIT[C.unit]), `${C.streak} / ${C.count}`, "gd")
+      : kpi("Streak", `${C.streak} / ${C.count}`, "gd") + kpi("Best", C.best) + kpi("Attempts", C.runs.length)) + exp + dl + xp;
     chart = daysChart(g);
   } else {
     ks = end + pc + kpi("Steps", `${g.checks.filter((c) => c.done).length} / ${g.checks.length}`) + dl + xp;
@@ -171,7 +176,7 @@ function goalPage() {
       <button type="button" class="btn l" data-a="goal" data-id="${esc(nav(-1))}" aria-label="Previous goal" ${nav(-1) ? "" : "disabled"}>‹</button><button type="button" class="btn l" data-a="goal" data-id="${esc(nav(1))}" aria-label="Next goal" ${nav(1) ? "" : "disabled"}>›</button></div>
     <div class="gtop"><div class="gtt"><div class="gh">${bs.join("")}</div><h1 class="title hud">${esc(g.name)}</h1><div class="gdesc">${esc(g.text)}</div></div>
       <div class="row">${closed ? `<button type="button" class="btn l" data-a="reopen" data-id="${esc(g.id)}">Reopen</button>`
-        : `${t === "tracked" ? `<button type="button" class="btn l primary hud" data-a="measure" data-id="${esc(g.id)}">Update value</button>` : ""}<button type="button" class="btn l" data-a="edit" data-id="${esc(g.id)}">Edit</button><button type="button" class="btn l" data-a="complete" data-id="${esc(g.id)}">Complete</button>`}<button type="button" class="btn l danger" data-a="gdelete" data-id="${esc(g.id)}">Delete</button></div></div>
+        : `${t === "tracked" && !g.source ? `<button type="button" class="btn l primary hud" data-a="measure" data-id="${esc(g.id)}">Update value</button>` : ""}<button type="button" class="btn l" data-a="edit" data-id="${esc(g.id)}">Edit</button><button type="button" class="btn l" data-a="complete" data-id="${esc(g.id)}">Complete</button>`}<button type="button" class="btn l danger" data-a="gdelete" data-id="${esc(g.id)}">Delete</button></div></div>
     <div class="kpis">${ks}</div>${chart}<div class="lists">${goalLists(g, closed)}</div></div>`;
 }
 
@@ -242,6 +247,11 @@ function daysChart(g) {
     return section("Days", segs(["Streak", "Calendar"]), `<div class="calnav"><button type="button" class="btn l" data-a="gmonth" data-d="-1" aria-label="Previous month">‹</button><b class="hud">${MF[k - 1]} ${y}</b><button type="button" class="btn l" data-a="gmonth" data-d="1" aria-label="Next month" ${mo >= C.due.slice(0, 7) ? "disabled" : ""}>›</button></div>
       <div class="cal">${DN.map((d) => `<span>${d}</span>`).join("")}${"<span></span>".repeat(lead)}${days}</div>`);
   }
+  if (C.total) {      // any period up to the deadline can count
+    let cells = "";
+    for (let p = C.began, i = 0; (p <= (g.deadline || C.due) || i < C.count) && i < 60; i++, p = nextPeriod(p, u)) cells += cell(p, perLabel(p, u), "");
+    return section(cap(UNIT[u]), "", `<div class="cells">${cells}</div>`);
+  }
   // the streak starts at its first tick; before it, at the first period that can be ticked
   let p = C.first || C.due, cells = "";
   if (!C.first) while (lost.has(p)) p = nextPeriod(p, u);
@@ -269,7 +279,7 @@ function goalLists(g, closed) {
     out.push(box("Check-ins", past.slice(0, 6).map((r) => row(r.value == null ? "Missed" : fmtVal(r.value, g.track.metric), ddmm(r.day)))));
     out.push(box("Next check-ins", closed ? [] : g.track.rows.filter((r) => r.state === "due" || r.state === "todo").slice(0, 3).map((r) => row(r.expected == null ? "—" : fmtVal(r.expected, g.track.metric), ddmm(r.day)))));
   }
-  if (g.chal) out.push(box("Attempts", g.chal.runs.map((r) => row(`From ${perLabel(r.from, g.chal.unit)}`, unitN(r.n, g.chal.unit)))));
+  if (g.chal && !g.chal.total) out.push(box("Attempts", g.chal.runs.map((r) => row(`From ${perLabel(r.from, g.chal.unit)}`, unitN(r.n, g.chal.unit)))));
   out.push(box("Depends on", g.depends.map(link)), box("Unlocks", g.unlocks.map(link)));
   if (closed) out.push(box("History", g.history.map((h) => row((HIST[h.t] || (() => h.t))(h), ddmm(h.at)))));
   return out.join("");
@@ -280,7 +290,7 @@ const mhead = (b, t) => `<div class="mhead">${b}<h2 class="hud mt">${esc(t)}</h2
 const mkpis = (rows) => `<div class="mk">${rows.map(([l, v]) => `<div>${l}<br><b class="hud">${v}</b></div>`).join("")}</div>`;
 const fxRows = (rows) => `<div class="fx">${rows.filter(Boolean).map(([a, b, bad]) => `<div><span>${a}</span><span class="${bad ? "bad" : ""}">${b}</span></div>`).join("")}</div>`;
 const sizeKpi = (g) => (g.type === "planned" ? ["Hours", `${num1(g.used)} / ${num1(g.hours)}`] : g.type === "tracked" ? ["Value", fmtVal(g.current, g.metric)]
-  : g.type === "challenge" ? ["Streak", `${g.streak} / ${g.count}`] : ["Steps", g.info.replace(/ steps?$/, "")]);
+  : g.type === "challenge" ? [g.total ? cap(UNIT[g.unit]) : "Streak", `${g.streak} / ${g.count}`] : ["Steps", g.info.replace(/ steps?$/, "")]);
 const WHYB = { deadline: ["Overdue", "red"], hours: ["Hours used up", "gold"], risk: ["At risk", "gold"], reached: ["Target reached", "green"], late: ["Late", "red"] };
 const decBadge = (d) => (d.kind === "missed" ? badge(missedLabel(d), "red") : badge(...WHYB[d.kind]));
 const tomorrow = () => iso(addDays(pday(todayStr()), 1));
@@ -351,7 +361,7 @@ function previewSoon() {
 function openEdit(g) {
   const m = g.metric || {};
   S.ui.modal = { kind: "edit", g, v: { name: g.name, priority: g.priority, deadline: g.deadline || "", hours: g.hours ?? "", week_max: g.week_max ?? "", start: showValue(m.start, m.fmt), target: showValue(m.target, m.fmt),
-    cadence: g.cadence, count: g.count ?? "", steps: (g.checks || []).map((c) => ({ text: c.text, date: c.date || "" })) } };
+    src: !g.source ? "" : g.source.what === "best" ? `best-${g.source.distance}` : g.source.what, km: g.source && g.source.min ? num1(g.source.min) : "", eur: g.source && g.source.max ? num1(g.source.max) : "", total: g.total ? "1" : "", cadence: g.cadence, count: g.count ?? "", steps: (g.checks || []).map((c) => ({ text: c.text, date: c.date || "" })) } };
   render();
 }
 function editBody(md) {
@@ -365,13 +375,21 @@ function editBody(md) {
   } else if (g.type === "tracked") {
     for (const k of ["start", "target"]) { const x = parseValue(v[k], fmt); if (Number.isFinite(x) && x !== (g.metric || {})[k]) out[k] = x; }
     if (v.cadence !== g.cadence) out.cadence = v.cadence;
-  } else if (g.type === "challenge") { if (n(v.count) > 0 && n(v.count) !== g.count) out.count = Math.round(n(v.count)); }
+  } else if (g.type === "challenge") { if (n(v.count) > 0 && n(v.count) !== g.count) out.count = Math.round(n(v.count)); if (!!v.total !== !!g.total) out.total = !!v.total; }
   else {
     const steps = v.steps.filter((s) => s.text.trim()).map((s) => ({ text: s.text.trim(), date: s.date || null }));
     if (JSON.stringify(steps) !== JSON.stringify(g.checks.map((c) => ({ text: c.text, date: c.date || null })))) out.steps = steps;
   }
+  if (g.type === "tracked" || g.type === "challenge") {
+    const was = g.source || null, src = !v.src ? null : v.src === "run_km" ? { what: "run_km", min: n(v.km) } : v.src === "spend" ? { what: "spend", max: n(v.eur) } : { what: "best", distance: +v.src.slice(5) };
+    const key = (s) => (s ? [s.what, s.min || 0, s.max || 0, s.distance || 0].join() : "");
+    if (key(src) !== key(was)) { if (src && ((src.what === "run_km" && !(src.min > 0)) || (src.what === "spend" && !(src.max > 0)))) return {}; out.source = src; }
+  }
   return out;
 }
+// what another app can give to this goal
+const sourcesOf = (g) => (g.type === "challenge" && g.unit !== "day" ? [["run_km", "Health Tracker: km run"], ...(g.unit === "month" ? [["spend", "Expense Tracker: expenses"]] : [])]
+  : g.type === "tracked" && (g.metric || {}).fmt === "time" ? [1, 5, 10].map((k) => [`best-${k * 1000}`, `Health Tracker: best ${k} km`]) : []);
 function editModal(md) {
   const { g, v, pv } = md;
   const f = (k, l, w, extra = 'inputmode="decimal" autocomplete="off"') => `<label class="lab" style="${w}">${l}<input id="md-${k}" class="field l" style="width:100%" data-i="md" data-k="${k}" value="${esc(v[k])}" ${extra}></label>`;
@@ -379,7 +397,9 @@ function editModal(md) {
   let body = "";
   if (g.type === "planned") body = f("hours", "Hours in all", "width:130px") + f("week_max", "Most hours a week", "width:150px");
   else if (g.type === "tracked") body = f("start", "Start", "width:120px") + f("target", "Target", "width:120px") + sel("cadence", "Check-in", [["month", "Every month"], ["week", "Every week"]]);
-  else if (g.type === "challenge") body = f("count", UNIT[g.unit][0].toUpperCase() + UNIT[g.unit].slice(1) + " in a row", "width:130px");
+  else if (g.type === "challenge") body = f("count", cap(UNIT[g.unit]), "width:100px") + sel("total", "Count", [["", "In a row"], ["1", "In total"]]);
+  const srcs = sourcesOf(g);
+  if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : "");
   const steps = g.type !== "checklist" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Step" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove step">×</button></div>`).join("")}
     <div><button type="button" class="btn l" data-a="mdstepadd">Add step</button></div></div>`;
   const fx = pv && g.type !== "tracked" && g.type !== "checklist" ? fxRows([["Expected end", pv.expected ? ddmm(pv.expected) : "—", pv.late]].concat(g.type === "planned" ? [["XP per hour", fmtN(pv.rate)]] : [])) : "";
@@ -439,7 +459,7 @@ function decWhy(d) {
   if (d.kind === "deadline") return [`Deadline was ${ddmm(d.deadline)}`, size].filter(Boolean).join(" · ");
   if (d.kind === "hours") return `${size} · deadline ${ddmm(d.deadline)}`;
   if (d.kind === "late") return `Check-in due ${ddmm(d.due)}`;
-  if (d.kind === "reached") return `${d.value || `streak ${d.streak} / ${d.count}`} · deadline ${ddmm(d.deadline)}`;
+  if (d.kind === "reached") return `${d.value || (d.total ? `${d.streak} / ${d.count} ${UNIT[d.unit]}` : `streak ${d.streak} / ${d.count}`)} · deadline ${ddmm(d.deadline)}`;
   return `${d.expected ? `Expected ${ddmm(d.expected)}` : "Out of reach"} · deadline ${ddmm(d.deadline)}${d.expected ? ` · ${plural(daysBetween(d.deadline, d.expected), "day")} late` : ""}`;
 }
 const decRow = (d, lead) => `<div class="task">${lead}<span class="tx"><button type="button" class="t1 glink" data-a="goal" data-id="${esc(d.goal_id)}">${esc(d.name)}</button><span class="t2">${decWhy(d)}</span></span>${decBadge(d)}

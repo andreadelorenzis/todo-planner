@@ -943,7 +943,7 @@ document.addEventListener("change", (e) => {
     delete S.ui.vals[id];
     change(el, () => (done ? api("POST", gurl(id, "/measure"), { value: v }) : drop()), done ? `${t.text}: ${fmtVal(v, t)}` : "", done && drop);
   } else if (c === "fixtype") { const g = S.ui.fix[id]; g.type = el.value; g.err = ""; render(); saveDraft(g); }
-  else if (c === "md") { const md = S.ui.modal; if (md.kind === "edit") md.v[el.dataset.k] = el.value; else md[el.dataset.k] = el.value; patchModal(); if (md.kind === "edit") previewSoon(); }
+  else if (c === "md") { const md = S.ui.modal; if (md.kind === "edit") md.v[el.dataset.k] = el.value; else md[el.dataset.k] = el.value; if (el.dataset.k === "src") render(); else patchModal(); if (md.kind === "edit") previewSoon(); }
   else if (c === "impok") { S.ui.impOk = el.checked; render(); }
 });
 

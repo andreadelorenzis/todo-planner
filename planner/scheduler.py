@@ -3,12 +3,13 @@ the same day.
 
 - daily backup at BACKUP_AT
 - after midnight: the algorithm writes the tasks of the day
+- every 15 minutes: the goals read from another app (planner/sources.py)
 - every morning at MORNING_AT: a push with today's quests and the goals that wait for a decision
 """
 import threading
 import traceback
 
-from . import backup, config, db, game, push
+from . import backup, config, db, game, push, sources
 
 
 def _due(at: str, key: str, stamp: str) -> bool:
@@ -26,6 +27,7 @@ def tick() -> None:
     if game.season() is None:
         return
     game.ensure_day()
+    sources.tick()
     if _due(config.MORNING_AT, "job_morning", today.isoformat()):
         db.kv_set("job_morning", today.isoformat())
         morning(today)

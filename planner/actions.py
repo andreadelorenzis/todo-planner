@@ -228,8 +228,18 @@ def edit_fields(g: dict, p: dict) -> tuple[dict, list]:
             data["metric"] = m
         if p.get("cadence") in ("week", "month"):
             data["cadence"] = p["cadence"]
-    elif t == "challenge" and p.get("count"):
-        data["chal"] = dict(g.get("chal") or {}, count=max(1, int(p["count"])))
+    elif t == "challenge" and (p.get("count") or p.get("total") is not None):
+        c = dict(g.get("chal") or {})
+        if p.get("count"):
+            c["count"] = max(1, int(p["count"]))
+        if p.get("total") is not None:
+            c["total"] = bool(p["total"])
+        data["chal"] = c
+    if "source" in p:
+        from . import sources       # it reads the goals through game, like this module
+        data["source"] = sources.clean(dict(g, **data), p["source"])
+        if data["source"] != g.get("source"):
+            data["sync"] = None
     if t == "checklist" and isinstance(p.get("steps"), list):
         old = {s["text"]: s for s in GO.checks(g)}
         cs = [(str(x.get("text") or "").strip()[:200], GO.iso(parse_day(x.get("date")))) for x in p["steps"]]
@@ -250,6 +260,9 @@ def edit(goal_id: str, p: dict, change: db.Change | None = None) -> None:
         _remember(g)
     (change.update if change else db.update)("goals", goal_id, data)
     log("goal", "changed · " + g["name"])
+    if data.get("source"):
+        from . import sources
+        sources.sync(need(goal_id))
     replan()
 
 

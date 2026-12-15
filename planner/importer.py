@@ -50,7 +50,9 @@ def _row_from(ng: dict, est: dict, season: int, old: dict | None) -> dict:
     if same and r["gtype"] == "challenge":
         a, b = old.get("chal") or {}, r["chal"]
         if a.get("unit") == b["unit"]:
-            b["lost"] = a.get("lost") or []
+            b["lost"], b["total"] = a.get("lost") or [], bool(a.get("total"))
+    if same and old.get("source") and r["gtype"] == "tracked" and r["metric"] and old.get("metric"):
+        r["metric"] = dict(r["metric"], start=old["metric"].get("start"))      # measured by the other app
     if same and r["gtype"] == "planned" and GO.used_hours(old["id"]):
         r["seg"] = actions._seg(old)
         r["hours"] = round(max(r["hours"], GO.used_hours(old["id"])), 2)

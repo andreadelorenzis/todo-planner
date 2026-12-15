@@ -95,6 +95,9 @@ def paused(g: dict) -> str | None:
         return None
     dl = deadline(g)
     if dl and dl < config.today():
+        seen = parse_day((g.get("sync") or {}).get("seen")) if g.get("source") else None
+        if seen and seen <= dl:     # the other app has no data up to the deadline yet: the goal may be reached already
+            return None
         return "deadline"
     if (g.get("gtype") or "planned") == "planned" and (g.get("hours") or 0) > 0 and GO.left_hours(g) <= 0:
         return "hours"
@@ -149,6 +152,8 @@ def plan(mode_id: str | None = None, change: dict | None = None) -> dict:
                 start = max(d for d in (res["began"].get(gid), wait, today) if d)
                 first = GO.period(start, c["unit"])
                 end = GO.last_day(GO.step(first, c["unit"], c["count"] - 1), c["unit"])
+                if c["total"] and g.get("source"):      # the months still without data can count too
+                    start, end = min(start, c["end"]), c["end"]
         else:
             f = db.q1("SELECT MIN(done_at) a FROM tasks WHERE goal_id=? AND done_at IS NOT NULL", (gid,))["a"]
             start, end = parse_day(f) or res["began"].get(gid), res["finish"].get(gid)
@@ -235,6 +240,14 @@ def fmt_h(h: float) -> str:
     return f"{round(h, 1):g}"
 
 
+def source_text(g: dict) -> str:
+    """The running period of a goal read from another app: "6.7 / 20 km", "€400 / €600"."""
+    s, y = g.get("source") or {}, g.get("sync") or {}
+    if s.get("what") == "spend" and y.get("value") is not None:
+        return f"€{y['value']:,.0f} / €{s['max']:,.0f}"
+    return f"{fmt_h(y['value'])} / {fmt_h(s['min'])} km" if s.get("what") == "run_km" and y.get("value") is not None else ""
+
+
 def milestones(weeks: list[str], pl: dict) -> list[dict]:
     """What every goal should reach by the end of each week: computed, never written."""
     today, out = config.today(), []
@@ -275,11 +288,14 @@ def milestones(weeks: list[str], pl: dict) -> list[dict]:
                 if i and i["start"] and i["start"] <= b and i["end"] >= a:
                     # the periods that should be ticked by the end of the week
                     n, p = 0, GO.period(i["start"], c["unit"])
+                    if c["total"]:      # the months that did not count do not move the others
+                        n, p = c["streak"], GO.step(GO.period(i["end"], c["unit"]), c["unit"], c["streak"] - c["count"] + 1)
                     ends = None
                     while n < c["count"] and (e := GO.last_day(p, c["unit"]) if c["unit"] == "month" else p) <= b:
                         n, p, ends = n + 1, GO.step(p, c["unit"]), e
-                    if n and (c["unit"] != "month" or ends >= a):
-                        put(g, w, f"{c['unit'].capitalize()} {n} of {c['count']}", c["streak"] >= n)
+                    if n and (c["unit"] != "month" or (ends and ends >= a)):
+                        km = source_text(g) if w == this else ""
+                        put(g, w, f"{c['unit'].capitalize()} {n} of {c['count']}" + (f" · {km}" if km else ""), c["streak"] >= n)
             for k, s in enumerate(GO.checks(g)):
                 if s.get("date") and w <= s["date"] <= b.isoformat():
                     put(g, w, s["text"], s.get("done_at"), f"c{k}", k)
@@ -329,7 +345,7 @@ def notices(pl: dict | None = None) -> dict:
             decisions.append(dict(base, kind=why, key=f"{gid}:{why}:{at}"))
         if t == "challenge":
             c = GO.challenge(g, today)
-            base.update(streak=c["streak"], count=c["count"], unit=c["unit"])
+            base.update(streak=c["streak"], count=c["count"], unit=c["unit"], total=c["total"])
             if c["reached"]:
                 decisions.append(dict(base, kind="reached", key=f"{gid}:reached"))
             elif c["missed"] and not why:
@@ -339,7 +355,7 @@ def notices(pl: dict | None = None) -> dict:
             s = GO.tracked(g, today)
             if s["reached"] and not why:
                 decisions.append(dict(base, kind="reached", value=value_text(g, s["current"]), key=f"{gid}:reached"))
-            elif s["late"] and not why:
+            elif s["late"] and not why and not (g.get("sync") or {}).get("at"):
                 alerts.append(dict(base, kind="late", due=s["due"]["day"], key=f"{gid}:late:{s['due']['day']}"))
         if i and i["late"] and not why:
             alerts.append(dict(base, kind="risk", expected=GO.iso(i["end"]), key=f"{gid}:risk:{g.get('deadline')}"))
@@ -380,6 +396,16 @@ def tasks_between(a: date, b: date) -> list[dict]:
     return db.q("SELECT * FROM tasks WHERE day>=? AND day<=? ORDER BY day, position, id", (a.isoformat(), b.isoformat()))
 
 
+def _ask_tick(g: dict, c: dict, d: date) -> bool:
+    """Whether Today asks for the tick: a day every day, a week on its Sunday, a month in the first week after it; a goal
+    read from another app never, unless periods were missed."""
+    if c["missed"]:
+        return True
+    if g.get("source"):
+        return False
+    return c["unit"] == "day" or (d.weekday() == 6 if c["unit"] == "week" else d.day <= 7)
+
+
 def _goal_rows(d: date, pl: dict) -> list[dict]:
     """The rows of today that are not tasks: challenge ticks, check-ins and dated steps."""
     out, ds, soon = [], d.isoformat(), (d + timedelta(days=7)).isoformat()
@@ -394,10 +420,10 @@ def _goal_rows(d: date, pl: dict) -> list[dict]:
             row = dict(base, kind="challenge", period=due.isoformat(), streak=c["streak"], count=c["count"],
                        unit=c["unit"], missed=[p.isoformat() for p in c["missed"]], xp=int(x / c["count"]))
             if due in c["at"]:
-                if c["at"][due][:10] == ds:
+                if c["at"][due][:10] == ds and not g.get("source"):
                     out.append(dict(row, done=True))
             elif due >= GO.period(GO.began(g), c["unit"]) and not c["reached"] \
-                    and (c["first"] or (i.get("start") and i["start"] <= d)):
+                    and (c["first"] or (i.get("start") and i["start"] <= d)) and _ask_tick(g, c, d):
                 out.append(row)
         elif t == "tracked":
             s = GO.tracked(g, d)
@@ -405,7 +431,9 @@ def _goal_rows(d: date, pl: dict) -> list[dict]:
             row = dict(base, kind="value", unit=m.get("unit") or "", fmt=m.get("fmt") or "n", last=s["last"],
                        start=m.get("start"), target=m.get("target"), current=s["current"], max=x)
             mine = [v for v in s["measures"] if v["day"] == ds]
-            if mine:
+            if g.get("source") and (g.get("sync") or {}).get("at"):
+                pass
+            elif mine:
                 out.append(dict(row, done=True, value=mine[-1]["value"]))
             elif s["due"] or (m.get("start") is None and not s["measures"]):
                 out.append(dict(row, due=s["due"]["day"] if s["due"] else ds, late=s["late"]))
@@ -547,6 +575,7 @@ def goal_row(g: dict, pl: dict) -> dict:
            "done": bool(g.get("completed_at")), "failed": bool(g.get("failed_at")), "late": bool(i.get("late")), "paused": why,
            "closed_on": (g.get("completed_at") or g.get("failed_at") or "")[:10] or None, "was": moved[0]["from"] if moved else None,
            "keep": P.goal_xp(dict(inp, completed=False)),
+           "source": g.get("source"), "sync": g.get("sync"),
            "flag": "Overdue" if why == "deadline" else "Hours used up" if why else "At risk" if i.get("late") else ""}
     if t == "planned":
         out.update(used=inp["used"], hours=inp["hours"], info=f"{fmt_h(inp['used'])} / {fmt_h(inp['hours'])} h")
@@ -556,7 +585,10 @@ def goal_row(g: dict, pl: dict) -> dict:
         out.update(metric=m, current=cur, info=(value_text(g, cur) if cur is not None else "—") + " / " + value_text(g, m.get("target")))
     elif t == "challenge":
         out.update(streak=inp["streak"], count=inp["count"], unit=(g.get("chal") or {}).get("unit") or "day",
-                   info=f"streak {inp['streak']} / {inp['count']}")
+                   total=bool((g.get("chal") or {}).get("total")))
+        out["info"] = f"{inp['streak']} / {inp['count']} {out['unit']}s" if out["total"] else f"streak {inp['streak']} / {inp['count']}"
+        if source_text(g) and not closed(g):
+            out["info"] = f"{source_text(g)} · {out['info']}"
     else:
         out.update(info=f"{inp['done']} / {inp['total']} step{'s' if inp['total'] != 1 else ''}")
     return out
@@ -634,7 +666,8 @@ def goal_view(goal_id: str) -> dict:
     elif r["type"] == "challenge":
         c = GO.challenge(g, today)
         days = lambda xs: sorted(p.isoformat() for p in xs)  # noqa: E731
-        out["chal"] = {"unit": c["unit"], "count": c["count"], "streak": c["streak"], "best": c["best"], "first": GO.iso(c["first"]),
+        out["chal"] = {"unit": c["unit"], "count": c["count"], "total": c["total"], "began": GO.period(GO.began(g), c["unit"]).isoformat(),
+                       "now": source_text(g), "streak": c["streak"], "best": c["best"], "first": GO.iso(c["first"]),
                        "missed": days(c["missed"]), "ticks": days(c["at"]), "lost": days(c["lost"]), "due": c["due"].isoformat(),
                        "runs": [{"from": x["from"].isoformat(), "n": x["n"]} for x in reversed(c["runs"])], "reached": c["reached"]}
     return out

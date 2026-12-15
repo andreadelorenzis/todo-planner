@@ -2,7 +2,7 @@
 
 planned    hours of work: generic tasks made by the algorithm (planner/season.py)
 tracked    a value entered at check-ins on fixed days (the 1st of the month, or every Monday, and the deadline)
-challenge  the same thing for N days, weeks or months in a row: one tick per period
+challenge  the same thing for N days, weeks or months, in a row or in total: one tick per period
 checklist  steps to tick, no hours
 """
 from datetime import date, timedelta
@@ -131,7 +131,8 @@ def last_day(p: date, unit: str) -> date:
 
 def challenge(g: dict, today: date) -> dict:
     """The streak starts at the first tick after the last restart. A past period without a tick waits for a decision:
-    it is ticked late, or the challenge starts over (the periods missed go in chal.lost)."""
+    it is ticked late, or the challenge starts over (the periods missed go in chal.lost). With chal.total the periods
+    need not be in a row: nothing is ever missed."""
     c = g.get("chal") or {}
     unit, count = c.get("unit") or "day", max(1, int(c.get("count") or 30))
     at = {day(t["period"]): t["at"] for t in db.q("SELECT * FROM ticks WHERE goal_id=?", (g["id"],))}
@@ -141,11 +142,18 @@ def challenge(g: dict, today: date) -> dict:
     floor = max(lost) if lost else None
     ticks = sorted(p for p in at if floor is None or p > floor)
     first = ticks[0] if ticks else None
+    y = g.get("sync") or {}
+    seen = day(y.get("seen") or y.get("at")) if g.get("source") else None       # the other app knows everything before it
     missed, p = [], first
-    while p and p < due:
+    while p and (p < due or (seen and p == due and last_day(p, unit) < seen)):
         if p not in at:
             missed.append(p)
         p = step(p, unit)
+    total = bool(c.get("total"))
+    if total:
+        missed = []
+    elif g.get("source"):       # a period is missed only once the other app has answered after its end
+        missed = [p for p in missed if seen and last_day(p, unit) < seen]
     runs = []
     for t in sorted(at):
         if runs and not any(runs[-1]["from"] < x < t for x in lost):
@@ -154,7 +162,15 @@ def challenge(g: dict, today: date) -> dict:
             runs.append({"from": t, "n": 1})
     start = first or max(due if unit != "month" else now, period(day(g.get("not_before")) or today, unit))
     end = last_day(step(start, unit, count - 1), unit)
-    return {"unit": unit, "count": count, "streak": min(count, len(ticks)), "first": first, "missed": missed, "due": due,
+    if total:
+        p = due if due not in at and due >= period(began(g), unit) else step(due, unit)
+        if seen:        # the months the other app has not given yet can all still count
+            p = period(began(g), unit)
+            while p in at or last_day(p, unit) < seen:
+                p = step(p, unit)
+        left = count - len(ticks)
+        end = last_day(step(p, unit, left - 1), unit) if left > 0 else last_day(ticks[-1], unit)
+    return {"total": total, "unit": unit, "count": count, "streak": min(count, len(ticks)), "first": first, "missed": missed, "due": due,
             "now": now, "at": at, "lost": lost, "runs": runs, "best": max([r["n"] for r in runs], default=0), "end": end,
             "reached": len(ticks) >= count}
 

@@ -225,6 +225,8 @@ class GoalIn(BaseModel):
     target: float | None = None
     cadence: str | None = None
     count: int | None = None
+    total: bool | None = None       # a challenge: N periods in total, not in a row
+    source: dict | None = None      # the app the progress comes from; null = by hand
     steps: list[dict] | None = None
 
 
