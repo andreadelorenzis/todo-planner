@@ -1,7 +1,7 @@
 # todo-planner · System
 
 Goal planner annuale con un sistema di progressione in stile RPG (tema **System**): gli obiettivi dell'anno
-vengono da una nota markdown, l'IA li pianifica mese per mese e settimana per settimana, e ogni attività fatta
+vengono da una nota markdown, l'app calcola il piano fino a fine stagione, e ogni attività fatta
 dà XP, statistiche, livello e classe. Sostituisce il vecchio todo-planner (todo.txt + comando `todo`): i todo
 aperti del vecchio file vengono importati una volta come todo di oggi.
 
@@ -27,14 +27,25 @@ La PWA si apre su `http://<pc>:8095` (o dietro `tailscale serve` per HTTPS e not
   prima del primo obiettivo di una categoria (es. la situazione di partenza) è contesto per l'IA.
 
 **Import** (Settings › Import from note…): anteprima di nuovi / modificati / rimossi (contatori cliccabili),
-effetto su tetti, livello massimo e classe, spunta di conferma, **backup automatico** e poi import. L'IA stima
-per ogni obiettivo nome breve, complessità, statistiche, metrica, lavoro rimasto e il suo piano: gli step (quelli
-della nota, con le loro date, più quelli che propone lei) con le **ore di lavoro concentrato**, le ore a settimana
-delle abitudini (corsa, palestra…) e le dipendenze tra obiettivi.
+effetto su tetti, livello massimo e classe, spunta di conferma, **backup automatico** e poi import. L'IA valuta
+solo le righe nuove o cambiate: nome breve, tipo, complessità, statistiche, ore o valori, date e dipendenze.
 
-## Piano di stagione
+## I quattro tipi di obiettivo
 
-Dopo il primo import scegli la **difficoltà**, cioè il carico di ogni giorno (Settings › Difficulty per cambiarla):
+| | cos'è | XP |
+|---|---|---|
+| Planned | ore di lavoro, divise in attività | 80% dalle ore fatte, 20% al completamento |
+| Tracked | un valore da aggiornare (tempi, misure, patrimonio) | seguono il valore, anche in discesa |
+| Challenge | la stessa cosa per N giorni, settimane o mesi di fila | la parte di serie fatta |
+| Checklist | pochi passi da spuntare | in parti uguali tra i passi |
+
+Un obiettivo senza un numero o senza una scadenza finisce in **Goals › To fix**: lì c'è il testo proposto, si
+corregge e con Check entra nel piano. La nota resta com'è.
+
+## Piano
+
+Il piano lo calcola il codice (`planner/season.py`, `planner/game.py`), senza IA: si rifà da solo a ogni modifica
+e all'inizio di ogni giorno. La **difficoltà** è il carico di ogni giorno (Settings › Difficulty):
 
 | | attività al giorno | ore al giorno | riposo |
 |---|---|---|---|
@@ -42,29 +53,27 @@ Dopo il primo import scegli la **difficoltà**, cioè il carico di ogni giorno (
 | Intense | 4–5 | ~4 | domenica |
 | Brutal | 6–8 | ~6 | nessuno |
 
-Poi il piano si fa in quest'ordine (`planner/season.py` per i conti, `planner/ai.py` per i testi):
+Le ore della settimana vanno prima ai P1, poi a P2 e P3, a parità alla scadenza più vicina; un obiettivo aspetta
+quelli da cui dipende e non supera le sue ore massime a settimana. Da qui vengono le attività della settimana (il
+nome dell'obiettivo e le ore), le milestone settimanali e la fine prevista di ogni obiettivo.
 
-1. il codice toglie dalle ore della settimana quelle delle abitudini;
-2. il codice assegna il resto agli step, settimana per settimana fino a fine stagione: prima i P1, poi P2 e P3,
-   a parità la data più vicina; un obiettivo aspetta quelli da cui dipende; un obiettivo prende al massimo metà
-   delle ore della settimana se altri aspettano; segnala gli step che superano la loro data;
-3. l'IA scrive una milestone per obiettivo e mese dentro le ore di quel mese;
-4. per il mese in corso l'IA scrive le milestone settimanali e le attività della settimana; il codice controlla
-   che i giorni non superino il limite di attività e lascia liberi quelli di riposo.
+- **Today**: si scrivono le ore lavorate (vuoto = quelle previste) e si spunta. Un todo non dà XP finché non è
+  collegato a un obiettivo con Elabora.
+- **Roadmap**: Gantt (trascinare una barra sposta l'inizio) e Pert (trascinare dal pallino di un obiettivo a un
+  altro li collega; clic su una linea e cestino per scollegarli; i cicli sono rifiutati).
+- **Scadenza passata o ore finite**: l'obiettivo si ferma e chiede cosa fare (completare, aggiungere ore, nuova
+  data, fallito). Le decisioni in sospeso e gli avvisi sono nella campanella.
+- **Challenge**: i giorni si spuntano anche dopo, dalla pagina dell'obiettivo; Start over ricomincia la serie.
 
-Il tutto arriva come una sola proposta. Nella Roadmap ogni obiettivo ha sotto la barra i suoi step: pieni quelli
-della nota, tratteggiati quelli dell'IA, un rombo sulle date della nota (rosso se lo step la supera); il testo
-compare passandoci sopra. Le card del piano mostrano le ore per obiettivo di ogni settimana e mese.
+L'IA si usa solo per import, Check e nuovo suggerimento in To fix, Elabora, "Estimate with AI" e la chat.
 
 ## Progressione
 
-- Valore di un obiettivo `X = 1000 × priorità (P1 5, P2 3, P3 1) × complessità (1-3)`; ¼ se il traguardo è da definire.
-- Obiettivi con metrica (patrimonio, tempi, peso, conteggi, serie): XP dal valore attuale, anche in discesa.
-- Obiettivi senza metrica: XP delle attività in proporzione alla difficoltà stimata (1, 2, 3, 5, 8), congelati
-  quando le spunti; le attività danno al massimo il 90%, il 10% arriva segnando l'obiettivo completato.
+- Valore di un obiettivo `X = 1000 × priorità (P1 5, P2 3, P3 1) × complessità (1-3)`.
+- Gli XP delle ore già fatte restano quando le ore stimate cambiano: si ridistribuisce solo la parte che manca.
 - Statistiche INT, STR, AGI, CHA, SPI con tetto calcolato dagli obiettivi; Finances dà solo livello.
   Livello massimo ⇔ tutti gli obiettivi completati. Classe pura o doppia dai tetti, rango I–V.
-- L'oro è la metrica del patrimonio: si modifica cliccandolo nel pannello Status.
+- L'oro è il valore del patrimonio: si modifica cliccandolo nel pannello Status.
 
 Il motore è in `planner/progression.py` e gli invarianti sono in `tests/test_progression.py`.
 
@@ -72,11 +81,6 @@ Il motore è in `planner/progression.py` e gli invarianti sono in `tests/test_pr
 
 L'assistente (pulsante in basso a destra) legge obiettivi, giorni, settimane e roadmap e **propone** modifiche:
 niente cambia finché non approvi la proposta (scheda Proposals). Le modifiche approvate si annullano dal Log.
-Il piano di stagione arriva come proposta dopo la scelta della difficoltà (e dopo ogni import, se la difficoltà
-c'è già); il 1° del mese arrivano le milestone settimanali del mese, la domenica sera le attività della settimana
-dopo, entrambe con le ore ricalcolate dal lavoro fatto. Ripianificare si fa solo su richiesta, dalla chat o via
-MCP (`request_plan` con scope season, month o week). I todo aggiunti a mano ricevono una proposta di
-collegamento a un obiettivo, con la difficoltà.
 
 Server MCP su `/mcp` (Streamable HTTP, `Authorization: Bearer <MCP_TOKEN o TODO_TOKEN>`), con gli stessi tool
 della chat; quelli di scrittura creano proposte:
@@ -96,12 +100,15 @@ Tutte con `Authorization: Bearer <TODO_TOKEN>` (tranne `/api/health`):
 
 | | |
 |---|---|
-| `GET /api/status`, `/api/today`, `/api/week?start=`, `/api/roadmap`, `/api/goals` | viste |
-| `POST /api/tasks` `{text, day?, goal_id?}` | todo (anche da scorciatoie del telefono) |
-| `POST /api/tasks/{id}/done` `{done}` | spunta, restituisce il nuovo stato |
-| `POST /api/goals/{id}/measure` `{value}`, `/complete` `{completed}`, `PATCH /span` | obiettivi |
+| `GET /api/status`, `/api/today`, `/api/week?start=`, `/api/roadmap`, `/api/goals`, `/api/goals/{id}`, `/api/notices` | viste |
+| `POST /api/tasks` `{text, day?, goal_id?, hours?}` | todo (anche da scorciatoie del telefono) |
+| `POST /api/tasks/{id}/done` `{done, hours?}`, `/link` `{goal_id, hours}`, `/suggest` | spunta, collega a un obiettivo |
+| `PATCH /api/goals/{id}`, `POST /api/goals/{id}/preview` | modifica, effetto di una modifica |
+| `POST /api/goals/{id}/measure` `{value}`, `/tick` `{period, done}`, `/check` `{index, done}`, `/deps` `{dep, on}` | valori, giorni, passi, dipendenze |
+| `POST /api/goals/{id}/complete`, `/fail`, `/restart`, `/reopen` `{hours, deadline}`, `/undo` | decisioni |
+| `POST /api/fix/check` `{items}`, `/api/fix/{id}/suggest`, `/draft`, `/undo` | obiettivi da sistemare |
 | `POST /api/import/preview`, `/api/import/{id}/apply` `{confirm: true}` | import della nota |
-| `GET /api/difficulty`, `POST /api/difficulty` `{mode, plan}` | difficoltà, con la data dei P1 per ognuna |
+| `GET /api/difficulty`, `POST /api/difficulty` `{mode}` | difficoltà, con la data dei P1 per ognuna |
 | `GET/POST /api/backups`, `POST /api/backups/{name}/restore` `{confirm: true}` | backup |
 | `GET /api/proposals`, `POST /api/proposals/{id}/approve\|reject\|undo` | proposte |
 | `GET/POST/DELETE /api/chat` | assistente |

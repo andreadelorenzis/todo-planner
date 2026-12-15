@@ -1,6 +1,6 @@
 // Service worker: the app shell is cached (opens offline), the API always goes to the network.
-const CACHE = "system-v15";
-const SHELL = ["/", "/app.css", "/app.js", "/manifest.webmanifest", "/icon-192.png",
+const CACHE = "system-v17";
+const SHELL = ["/", "/app.css", "/goals.js", "/pert.js", "/app.js", "/manifest.webmanifest", "/icon-192.png",
   "/fonts/inter-var.woff2", "/fonts/rajdhani-500.woff2", "/fonts/rajdhani-600.woff2", "/fonts/rajdhani-700.woff2"];
 
 self.addEventListener("install", (e) => {

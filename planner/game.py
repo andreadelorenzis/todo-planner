@@ -1,11 +1,16 @@
-"""The game state from the database: goals with their progress, status, task XP, the views of the app."""
+"""The game state from the database: goals with their progress, status, the plan of the season and the views of the
+app. The plan is the algorithm of planner/season.py run on the goals as they are now. The user's actions on goals and
+tasks are in planner/actions.py."""
 import calendar
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
-from . import config, db, progression as P, season as SP
+from . import config, db, goals as GO, notes, progression as P, season as SP
+from .goals import closed, deadline
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December"]
+monday = SP.monday
+parse_day = GO.day
 
 
 def now_iso() -> str:
@@ -16,112 +21,53 @@ def season() -> int | None:
     return db.kv_get("season")
 
 
-def monday(d: date) -> date:
-    return d - timedelta(days=d.weekday())
+def log(kind: str, text: str) -> None:
+    db.insert("log", {"at": now_iso(), "kind": kind, "text": text})
 
 
-def parse_day(s) -> date | None:
-    if not s:
-        return None
-    try:
-        return date.fromisoformat(str(s)[:10])
-    except ValueError:
-        return None
+def stat_label(g: dict) -> str:
+    return "+".join(P.KEY[s] for s in P.clean_shares(g.get("shares"))) or "Level only"
 
 
 # ---------------------------------------------------------------- goals
 
-def goals(include_removed: bool = False) -> list[dict]:
+def goals(state: str | None = "active") -> list[dict]:
+    """The goals in the season (completed and failed ones included); "fix": those waiting in To fix; None: all."""
     s = season()
     if s is None:
         return []
-    sql = "SELECT * FROM goals WHERE season=?" + ("" if include_removed else " AND removed_at IS NULL")
-    return db.q(sql + " ORDER BY position", (s,))
+    gs = db.q("SELECT * FROM goals WHERE season=? AND removed_at IS NULL ORDER BY position", (s,))
+    return [g for g in gs if state is None or (g.get("state") or "active") == state]
 
 
 def goal(goal_id: str) -> dict | None:
     return db.get("goals", goal_id) if goal_id else None
 
 
-def _measures(goal_id: str) -> list[dict]:
-    return db.q("SELECT * FROM measures WHERE goal_id=? ORDER BY at, id", (goal_id,))
-
-
-def metric_state(g: dict) -> tuple[dict | None, float | None]:
-    """(metric with an effective start, current value); the start may come from the first measure."""
-    m = g.get("metric") if g.get("kind") == "m" else None
-    if not isinstance(m, dict) or m.get("target") is None:
-        return None, None
-    ms = _measures(g["id"])
-    start = m.get("start")
-    if start is None:
-        if not ms:
-            return dict(m, start=None), None
-        start = ms[0]["value"]
-    last = ms[-1] if ms else None
-    cur = last["value"] if last else float(start)
-    since = last["at"] if last else ""
-    for t in db.q("SELECT metric_delta, done_at FROM tasks WHERE goal_id=? AND done_at IS NOT NULL "
-                  "AND metric_delta IS NOT NULL", (g["id"],)):
-        if (t["done_at"] or "") > since:
-            cur += t["metric_delta"]
-    return dict(m, start=start), cur
-
-
-def goal_input(g: dict) -> dict:
-    """The goal as the progression engine takes it.
-
-    kind: 't' (tasks), 'm' (metric), 'm0' (a metric with no start value yet: no XP until the first measure)."""
-    m, cur = metric_state(g)
-    base = {"id": g["id"], "priority": g["priority"], "complexity": g["complexity"], "tbd": bool(g["tbd"]),
-            "shares": P.clean_shares(g.get("shares")), "completed": bool(g.get("completed_at")),
-            "metric": None, "current": None, "base_xp": 0, "earned": 0}
-    if m is not None and m.get("start") is not None:
-        return dict(base, kind="m", metric=m, current=cur)
-    if g.get("kind") == "m":
-        return dict(base, kind="m0")
-    earned = db.q1("SELECT COALESCE(SUM(xp),0) s FROM tasks WHERE goal_id=? AND done_at IS NOT NULL", (g["id"],))["s"]
-    return dict(base, kind="t", base_xp=g.get("base_xp") or 0, earned=earned)
+def need(goal_id: str) -> dict:
+    g = goal(goal_id)
+    if not g or g.get("removed_at"):
+        raise KeyError("obiettivo non trovato")
+    return g
 
 
 def model(gs: list[dict] | None = None) -> tuple[dict, dict]:
     gs = goals() if gs is None else gs
-    inputs = {g["id"]: goal_input(g) for g in gs}
+    inputs = {g["id"]: GO.progress(g) for g in gs}
     return P.compute(list(inputs.values())), inputs
 
 
-def open_difficulty(goal_id: str, work_left: int) -> int:
-    s = db.q1("SELECT COALESCE(SUM(difficulty),0) s FROM tasks WHERE goal_id=? AND done_at IS NULL", (goal_id,))["s"]
-    return max(int(work_left or 0), int(s or 0))
-
-
-def task_xp(t: dict, inputs: dict, gs_by_id: dict) -> int:
-    """XP of a task: frozen once done; a preview before."""
-    if t.get("done_at"):
-        return int(t.get("xp") or 0)
-    g = inputs.get(t.get("goal_id"))
-    if not g:
-        return 0
-    if g["kind"] == "m":
-        return P.metric_task_xp(g, t.get("metric_delta"))
-    if g["kind"] != "t":
-        return 0
-    return P.task_xp_preview(g, t.get("difficulty") or 1,
-                             open_difficulty(t["goal_id"], gs_by_id[t["goal_id"]].get("work_left")))
-
-
 def gold() -> dict | None:
-    g = db.q1("SELECT * FROM goals WHERE season=? AND removed_at IS NULL AND gold=1 ORDER BY position LIMIT 1",
-              (season(),)) if season() is not None else None
+    g = next((g for g in goals() if g.get("gold") and g.get("gtype") == "tracked"), None)
     if not g:
         return None
-    m, cur = metric_state(g)
+    m, cur = GO.metric_state(g)
     return {"goal_id": g["id"], "value": cur, "target": m.get("target") if m else None, "name": g["name"]}
 
 
 def status() -> dict:
     gs = goals()
-    M, inputs = model(gs)
+    M, _ = model(gs)
     stats = []
     for s in P.STATS:
         st = M["stats"][s]
@@ -133,54 +79,211 @@ def status() -> dict:
             "completed": sum(1 for g in gs if g.get("completed_at"))}
 
 
-# ---------------------------------------------------------------- views
+# ---------------------------------------------------------------- the plan
 
-def _goal_label(g: dict | None) -> str:
-    return g["name"] if g else ""
-
-
-def task_view(t: dict, inputs: dict, gs_by_id: dict) -> dict:
-    g = gs_by_id.get(t.get("goal_id"))
-    shares = P.clean_shares(g.get("shares")) if g else {}
-    return {"id": t["id"], "text": t["text"], "day": t["day"], "goal_id": t.get("goal_id"), "goal": _goal_label(g),
-            "minutes": t.get("minutes"), "difficulty": t.get("difficulty"), "metric_delta": t.get("metric_delta"),
-            "done": bool(t.get("done_at")), "xp": task_xp(t, inputs, gs_by_id), "source": t.get("source"),
-            "stats": "+".join(P.KEY[s] for s in shares) if g else "",
-            "unit": ((g.get("metric") or {}).get("unit") if g else None)}
+def difficulty() -> str | None:
+    return db.kv_get("difficulty")
 
 
-def tasks_between(a: date, b: date) -> list[dict]:
-    return db.q("SELECT * FROM tasks WHERE day>=? AND day<=? ORDER BY day, position, id", (a.isoformat(), b.isoformat()))
+def season_end() -> date:
+    return SP.season_end(season() or config.today().year)
 
 
-def today_view(d: date | None = None) -> dict:
-    d = d or config.today()
-    gs = goals()
-    by_id = {g["id"]: g for g in gs}
-    _, inputs = model(gs)
-    rows = tasks_between(d, d)
-    # undone tasks of the last 7 days come along
-    late = db.q("SELECT * FROM tasks WHERE day<? AND day>=? AND done_at IS NULL ORDER BY day, position, id",
-                (d.isoformat(), (d - timedelta(days=7)).isoformat()))
-    items = [dict(task_view(t, inputs, by_id), late=True) for t in late] + [task_view(t, inputs, by_id) for t in rows]
-    return {"date": d.isoformat(), "tasks": items}
+def paused(g: dict) -> str | None:
+    """"deadline" or "hours": the goal waits for a decision and gets no work meanwhile."""
+    if closed(g):
+        return None
+    dl = deadline(g)
+    if dl and dl < config.today():
+        return "deadline"
+    if (g.get("gtype") or "planned") == "planned" and (g.get("hours") or 0) > 0 and GO.left_hours(g) <= 0:
+        return "hours"
+    return None
 
 
-def week_view(start: date) -> dict:
-    start = monday(start)
-    end = start + timedelta(days=6)
-    gs = goals()
-    by_id = {g["id"]: g for g in gs}
-    _, inputs = model(gs)
-    days = []
-    rows = tasks_between(start, end)
-    for i in range(7):
-        d = start + timedelta(days=i)
-        days.append({"date": d.isoformat(), "tasks": [task_view(t, inputs, by_id) for t in rows if t["day"] == d.isoformat()]})
-    ms = db.q("SELECT * FROM milestones WHERE week=? ORDER BY id", (start.isoformat(),))
-    milestones = [{"id": m["id"], "text": m["text"], "goal_id": m["goal_id"], "goal": _goal_label(by_id.get(m["goal_id"])),
-                   "done": bool(m["done_at"])} for m in ms]
-    return {"start": start.isoformat(), "end": end.isoformat(), "days": days, "milestones": milestones}
+def pack_input(g: dict) -> dict | None:
+    if closed(g):
+        return None
+    today = config.today()
+    t = g.get("gtype") or "planned"
+    base = {"id": g["id"], "priority": g["priority"], "position": g["position"] or 0, "deadline": deadline(g),
+            "deps": g.get("deps") or [], "not_before": parse_day(g.get("not_before"))}
+    if t == "challenge":
+        c = GO.challenge(g, today)
+        days = {"day": 1, "week": 7, "month": 30.5}[c["unit"]] * (c["count"] - c["streak"])
+        return dict(base, kind="habit", hours=float((g.get("chal") or {}).get("hours") or 1), started=bool(c["first"]),
+                    weeks=max(1, round(days / 7)), chal=c)
+    if t != "planned" or paused(g):
+        return dict(base, kind="fixed", until=max(deadline(g) or season_end(), today))
+    return dict(base, kind="work", left=GO.left_hours(g), week_max=g.get("week_max"))
+
+
+def plan(mode_id: str | None = None, change: dict | None = None) -> dict:
+    """The season as it looks now. change: {goal id: fields} to try something before saving it.
+    info: {goal: {start, end, deadline, slack, crit, late, kind}} for every open goal."""
+    if season() is None:
+        return {"weeks": {}, "finish": {}, "began": {}, "info": {}}
+    today = config.today()
+    gs = {g["id"]: dict(g, **(change or {}).get(g["id"], {})) for g in goals()}
+    by_id = {x["id"]: x for x in map(pack_input, gs.values()) if x}
+    for x in by_id.values():
+        x["deps"] = [d for d in x["deps"] if d in by_id]
+    res = SP.pack(list(by_id.values()), mode_id or difficulty() or "hunter", today, season_end() + timedelta(days=366))
+    info: dict[str, dict] = {}
+
+    def look(gid: str, seen: tuple = ()) -> dict:
+        if gid in info:
+            return info[gid]
+        x, g = by_id[gid], gs[gid]
+        dl = x["deadline"]
+        ends = [look(d, seen + (gid,))["end"] for d in x["deps"] if d not in seen and d != gid]
+        wait = max((e + timedelta(days=1) for e in ends if e), default=None)
+        if x["kind"] == "fixed":
+            end = dl or season_end()
+            start = min(max(GO.began(g), wait or date.min), end)
+        elif x["kind"] == "habit":
+            c = x["chal"]
+            if c["first"]:
+                start, end = c["first"], c["end"]
+            else:
+                start = max(d for d in (res["began"].get(gid), wait, today) if d)
+                first = GO.period(start, c["unit"])
+                end = GO.last_day(GO.step(first, c["unit"], c["count"] - 1), c["unit"])
+        else:
+            f = db.q1("SELECT MIN(done_at) a FROM tasks WHERE goal_id=? AND done_at IS NOT NULL", (gid,))["a"]
+            start, end = parse_day(f) or res["began"].get(gid), res["finish"].get(gid)
+        info[gid] = {"start": start, "end": end, "deadline": dl, "kind": x["kind"], "crit": False,
+                     "slack": (dl - end).days if dl and end else None,
+                     "late": bool(dl and x["kind"] != "fixed" and (end is None or end > dl))}
+        return info[gid]
+
+    for gid in by_id:
+        look(gid)
+    for gid, x in by_id.items():
+        for d in x["deps"]:
+            a, b = info[d], info[gid]
+            if a["end"] and b["start"] and b["kind"] != "fixed":    # a goal without work of its own can wait
+                gap = (b["start"] - a["end"]).days - 1
+                a["slack"] = gap if a["slack"] is None else min(a["slack"], gap)
+                if gap <= 0:
+                    a["crit"] = b["crit"] = True
+    return {**res, "info": info}
+
+
+def p1_by(mode_id: str) -> str | None:
+    pl = plan(mode_id)
+    ends = [i["end"] for g in goals() if g["priority"] == "P1" and (i := pl["info"].get(g["id"])) and i["kind"] == "work"]
+    return max(ends).isoformat() if ends and all(ends) else None
+
+
+def _order(gs: list[dict], pl: dict) -> list[str]:
+    work = [g for g in gs if pl["info"].get(g["id"], {}).get("kind") == "work"]
+    return [g["id"] for g in sorted(work, key=lambda g: (SP.PRIO.get(g["priority"], 3), g.get("deadline") or "9",
+                                                         g["position"] or 0))]
+
+
+def replan(today_too: bool = True) -> None:
+    """Writes the generic tasks of the running week. today_too=False keeps the list of today as it is (after a task
+    is completed). The undone tasks of past days go away: their hours are still in the goal and come back in the plan."""
+    if season() is None:
+        return
+    with db.tx():
+        today = config.today()
+        first = today if today_too else today + timedelta(days=1)
+        db.q("DELETE FROM tasks WHERE source='plan' AND done_at IS NULL AND (day<? OR day>=?)",
+             (today.isoformat(), first.isoformat()))
+        pl = plan()
+        order = _order(goals(), pl)
+        row = pl["weeks"].get(monday(today).isoformat(), {})
+        hours = {gid: row.get(gid, 0) for gid in order}
+        for t in db.q("SELECT goal_id, hours FROM tasks WHERE day=? AND source='plan' AND done_at IS NULL",
+                      (today.isoformat(),)):
+            if t["goal_id"] in hours:
+                hours[t["goal_id"]] -= t["hours"] or 0
+        done = db.q1("SELECT COALESCE(SUM(COALESCE(worked,hours,0)),0) h, COUNT(*) n FROM tasks WHERE done_at LIKE ? "
+                     "AND goal_id IS NOT NULL", (today.isoformat() + "%",))
+        days = [first + timedelta(days=i) for i in range((SP.sunday(today) - first).days + 1)]
+        new = SP.week_tasks(hours, order, difficulty() or "hunter", days, (done["h"], done["n"]) if today_too else (0, 0))
+        for i, t in enumerate(new):
+            db.insert("tasks", {"text": goal(t["goal_id"])["name"], "day": t["day"], "goal_id": t["goal_id"],
+                                "hours": t["hours"], "source": "plan", "created_at": now_iso(), "position": i})
+        db.kv_set("planned_day", today.isoformat())
+        _week_targets(pl)
+
+
+def ensure_day() -> None:
+    """The first look of the day makes the plan of the day."""
+    if season() is not None and db.kv_get("planned_day") != config.today().isoformat():
+        replan()
+
+
+def _week_targets(pl: dict) -> dict:
+    """The hours each goal should reach by the end of the running week, fixed when the week starts."""
+    wk = monday(config.today()).isoformat()
+    old = db.kv_get("week_targets") or {}
+    cur = old if old.get("week") == wk else {"week": wk, "h": {}}
+    n = len(cur["h"])
+    for gid, h in pl["weeks"].get(wk, {}).items():
+        if gid not in cur["h"] and pl["info"].get(gid, {}).get("kind") == "work":
+            cur["h"][gid] = round(GO.used_hours(gid) + h, 1)
+    if old.get("week") != wk or len(cur["h"]) != n:
+        db.kv_set("week_targets", cur)
+    return cur["h"]
+
+
+def fmt_h(h: float) -> str:
+    return f"{round(h, 1):g}"
+
+
+def milestones(weeks: list[str], pl: dict) -> list[dict]:
+    """What every goal should reach by the end of each week: computed, never written."""
+    today, out = config.today(), []
+    this = monday(today).isoformat()
+    gs = [g for g in goals() if not closed(g)]
+    targets = _week_targets(pl)
+    used = {g["id"]: GO.used_hours(g["id"]) for g in gs if g.get("gtype") == "planned"}
+    cum, upto = dict(used), {}
+    for w in sorted(pl["weeks"]):
+        for gid, h in pl["weeks"][w].items():
+            if gid in cum:
+                cum[gid] += h
+                upto[(gid, w)] = cum[gid]
+    rows = {g["id"]: GO.tracked(g, today)["rows"] for g in gs if g.get("gtype") == "tracked"}
+    ch = {g["id"]: GO.challenge(g, today) for g in gs if g.get("gtype") == "challenge"}
+
+    def put(g, w, text, done, n="", check=None):
+        out.append({"id": f"{g['id']}:{w}:{n}", "goal_id": g["id"], "goal": g["name"], "week": w, "month": w[:7],
+                    "text": text, "done": bool(done), "check": check})
+
+    for w in weeks:
+        a = date.fromisoformat(w)
+        b = a + timedelta(days=6)
+        for g in gs:
+            t, gid = g.get("gtype"), g["id"]
+            if t == "planned":
+                h = targets.get(gid) if w == this else upto.get((gid, w))
+                if h:
+                    h = min(h, g["hours"] or h)
+                    put(g, w, f"{fmt_h(h)} of {fmt_h(g['hours'] or h)} h", used[gid] >= h - 0.05)
+            elif t == "tracked":
+                for r in rows[gid]:
+                    if w <= r["day"] <= b.isoformat():
+                        put(g, w, value_text(g, r["expected"]) if r["expected"] is not None else "First value",
+                            r["state"] == "done", r["day"])
+            elif t == "challenge":
+                c, i = ch[gid], pl["info"].get(gid)
+                if i and i["start"] and i["start"] <= b and i["end"] >= a:
+                    # the periods that should be ticked by the end of the week
+                    n, p = 0, GO.period(i["start"], c["unit"])
+                    ends = None
+                    while n < c["count"] and (e := GO.last_day(p, c["unit"]) if c["unit"] == "month" else p) <= b:
+                        n, p, ends = n + 1, GO.step(p, c["unit"]), e
+                    if n and (c["unit"] != "month" or ends >= a):
+                        put(g, w, f"{c['unit'].capitalize()} {n} of {c['count']}", c["streak"] >= n)
+            for k, s in enumerate(GO.checks(g)):
+                if s.get("date") and w <= s["date"] <= b.isoformat():
+                    put(g, w, s["text"], s.get("done_at"), f"c{k}", k)
+    return out
 
 
 def season_months() -> list[str]:
@@ -205,80 +308,216 @@ def weeks_of_month(month: str) -> list[str]:
     return [date(y, m, d).isoformat() for d in range(1, days + 1) if date(y, m, d).weekday() == 0]
 
 
-# ---------------------------------------------------------------- season plan
+# ---------------------------------------------------------------- what waits for the user
 
-def difficulty() -> str | None:
-    return db.kv_get("difficulty")
+def notices(pl: dict | None = None) -> dict:
+    """Decisions (counted until decided), alerts (counted until read), and the decision to show by itself: the first
+    time a goal stops, then once a week."""
+    today = config.today()
+    pl = pl or plan()
+    decisions, alerts = [], []
+    for g in goals():
+        if closed(g):
+            continue
+        t, gid = g.get("gtype"), g["id"]
+        why, i = paused(g), pl["info"].get(gid)
+        base = {"goal_id": gid, "name": g["name"], "type": t, "deadline": g.get("deadline")}
+        if t == "planned":
+            base.update(used=GO.used_hours(gid), hours=g.get("hours") or 0, left=GO.left_hours(g), week_max=g.get("week_max"))
+        if why:
+            at = g.get("deadline") if why == "deadline" else g.get("hours")
+            decisions.append(dict(base, kind=why, key=f"{gid}:{why}:{at}"))
+        if t == "challenge":
+            c = GO.challenge(g, today)
+            base.update(streak=c["streak"], count=c["count"], unit=c["unit"])
+            if c["reached"]:
+                decisions.append(dict(base, kind="reached", key=f"{gid}:reached"))
+            elif c["missed"] and not why:
+                decisions.append(dict(base, kind="missed", missed=[p.isoformat() for p in c["missed"]],
+                                      key=f"{gid}:missed:{c['missed'][-1]}"))
+        if t == "tracked":
+            s = GO.tracked(g, today)
+            if s["reached"] and not why:
+                decisions.append(dict(base, kind="reached", value=value_text(g, s["current"]), key=f"{gid}:reached"))
+            elif s["late"] and not why:
+                alerts.append(dict(base, kind="late", due=s["due"]["day"], key=f"{gid}:late:{s['due']['day']}"))
+        if i and i["late"] and not why:
+            alerts.append(dict(base, kind="risk", expected=GO.iso(i["end"]), key=f"{gid}:risk:{g.get('deadline')}"))
+    seen = set(db.kv_get("alerts_seen") or [])
+    for a in alerts:
+        a["fresh"] = a["key"] not in seen
+    asked = db.kv_get("asked") or {}
+    ask = next((d for d in decisions if d["kind"] in ("deadline", "hours") and
+                (d["key"] not in asked or (today - (parse_day(asked[d["key"]]) or today)).days >= 7)), None)
+    return {"decisions": decisions, "alerts": alerts, "count": len(decisions) + sum(a["fresh"] for a in alerts),
+            "ask": ask}
 
 
-def season_plan() -> dict | None:
-    """The approved season plan (the last one): its payload has the packer result under 'plan'."""
-    s = season()
-    r = db.q1("SELECT * FROM season_plans ORDER BY id DESC LIMIT 1")
-    if not r or not r["payload"] or (r["payload"].get("season") not in (None, s)):
-        return None
-    return r
+def alerts_read() -> None:
+    db.kv_set("alerts_seen", [a["key"] for a in notices()["alerts"]])
 
 
-def done_hours(g: dict) -> float:
-    """Hours of the goal's tasks done since its steps were estimated (minutes, else 45 per task)."""
-    since = (g.get("plan") or {}).get("estimated_at") or ""
-    rows = db.q("SELECT minutes FROM tasks WHERE goal_id=? AND done_at IS NOT NULL AND done_at>=?", (g["id"], since))
-    return sum((r["minutes"] or 45) for r in rows) / 60
+def asked(key: str) -> None:
+    db.kv_set("asked", {**(db.kv_get("asked") or {}), key: config.today().isoformat()})
 
 
-def pack_now(mode_id: str | None = None, start: date | None = None, end: date | None = None) -> dict | None:
-    """The packer on the goals as they are now, from today to the end of the season (or to end)."""
-    s = season()
-    if s is None:
-        return None
+# ---------------------------------------------------------------- views
+
+def task_view(t: dict, by_id: dict, inputs: dict) -> dict:
+    g = by_id.get(t.get("goal_id")) or goal(t.get("goal_id"))
+    h = t.get("worked") if t.get("worked") is not None else t.get("hours")
+    v = {"id": t["id"], "kind": "plan" if t["source"] == "plan" else "todo", "text": t["text"], "day": t["day"],
+         "goal_id": t.get("goal_id"), "goal": g["name"] if g else "", "hours": h, "planned": t.get("hours"),
+         "done": bool(t.get("done_at")), "xp": 0, "source": t.get("source"), "stats": stat_label(g) if g else ""}
+    if g and (g.get("gtype") or "planned") == "planned":
+        inp = inputs.get(g["id"]) or GO.progress(g)
+        v.update(left=round(max(0.0, (g.get("hours") or 0) - inp["used"]), 2), rate=P.hour_rate(inp),
+                 xp=int(t.get("xp") or 0) if v["done"] else P.work_xp(inp, t.get("hours") or 0))
+    return v
+
+
+def tasks_between(a: date, b: date) -> list[dict]:
+    return db.q("SELECT * FROM tasks WHERE day>=? AND day<=? ORDER BY day, position, id", (a.isoformat(), b.isoformat()))
+
+
+def _goal_rows(d: date, pl: dict) -> list[dict]:
+    """The rows of today that are not tasks: challenge ticks, check-ins and dated steps."""
+    out, ds, soon = [], d.isoformat(), (d + timedelta(days=7)).isoformat()
+    for g in goals():
+        if closed(g) or paused(g) == "deadline":
+            continue
+        t, x = g.get("gtype"), P.goal_value(g)
+        base = {"goal_id": g["id"], "text": g["name"], "goal": "", "stats": stat_label(g), "done": False, "xp": 0}
+        if t == "challenge":
+            c, i = GO.challenge(g, d), pl["info"].get(g["id"]) or {}
+            due = c["due"]
+            row = dict(base, kind="challenge", period=due.isoformat(), streak=c["streak"], count=c["count"],
+                       unit=c["unit"], missed=[p.isoformat() for p in c["missed"]], xp=int(x / c["count"]))
+            if due in c["at"]:
+                if c["at"][due][:10] == ds:
+                    out.append(dict(row, done=True))
+            elif due >= GO.period(GO.began(g), c["unit"]) and not c["reached"] \
+                    and (c["first"] or (i.get("start") and i["start"] <= d)):
+                out.append(row)
+        elif t == "tracked":
+            s = GO.tracked(g, d)
+            m = s["metric"] or g.get("metric") or {}
+            row = dict(base, kind="value", unit=m.get("unit") or "", fmt=m.get("fmt") or "n", last=s["last"],
+                       start=m.get("start"), target=m.get("target"), current=s["current"], max=x)
+            mine = [v for v in s["measures"] if v["day"] == ds]
+            if mine:
+                out.append(dict(row, done=True, value=mine[-1]["value"]))
+            elif s["due"] or (m.get("start") is None and not s["measures"]):
+                out.append(dict(row, due=s["due"]["day"] if s["due"] else ds, late=s["late"]))
+        cs = GO.checks(g)
+        per = int(x / len(cs)) if t == "checklist" and cs else 0
+        # the steps show up a week before their date; the first one without a date a week before the deadline
+        undated = t == "checklist" and bool(g.get("deadline")) and g["deadline"] <= soon
+        for k, s in enumerate(cs):
+            same = len(cs) == 1 and s["text"] == g["name"]
+            row = dict(base, kind="step", index=k, text=s["text"], goal="" if same else g["name"], xp=per,
+                       due=s.get("date") or g.get("deadline"), stats=base["stats"] if per else "")
+            if s.get("done_at"):
+                if s["done_at"][:10] == ds:
+                    out.append(dict(row, done=True))
+            elif s.get("date"):
+                if s["date"] <= soon:
+                    out.append(dict(row, late=s["date"] < ds))
+            elif undated:
+                out.append(row)
+                undated = False
+    return out
+
+
+def today_view(d: date | None = None) -> dict:
+    ensure_day()
+    today = config.today()
+    d = d or today
     gs = goals()
-    inputs = [{"id": g["id"], "priority": g["priority"], "position": g["position"], "deadline": g.get("deadline"),
-               "completed": bool(g.get("completed_at")), "plan": g.get("plan")} for g in gs]
-    return SP.pack(inputs, mode_id or difficulty() or "hunter", start or config.today(), end or SP.season_end(s),
-                   {g["id"]: done_hours(g) for g in gs if g.get("plan")})
+    by_id, inputs = {g["id"]: g for g in gs}, {g["id"]: GO.progress(g) for g in gs}
+    ds = d.isoformat()
+    stopped = {g["id"] for g in gs if paused(g)}
+    rows = [task_view(t, by_id, inputs) for t in tasks_between(d, d)
+            if t["done_at"] or t["source"] != "plan" or t["goal_id"] not in stopped]
+    # the user's own undone todos come along; so do the tasks of other days done today, or a wrong click could not
+    # be undone from here
+    late = db.q("SELECT * FROM tasks WHERE day<? AND day>=? AND done_at IS NULL AND source<>'plan' ORDER BY day, id",
+                (ds, (d - timedelta(days=30)).isoformat()))
+    other = db.q("SELECT * FROM tasks WHERE day<>? AND done_at LIKE ? ORDER BY done_at, id", (ds, ds + "%"))
+    pl = plan()
+    items = ([x for x in rows if x["kind"] == "plan"] + (_goal_rows(d, pl) if d == today else [])
+             + [dict(task_view(t, by_id, inputs), late=True) for t in late] + [x for x in rows if x["kind"] != "plan"]
+             + [task_view(t, by_id, inputs) for t in other])
+    halted = [x for x in notices(pl)["decisions"] if x["kind"] in ("deadline", "hours")] if d == today else []
+    return {"date": ds, "tasks": items, "halted": halted}
 
 
-def unestimated() -> list[dict]:
-    return [g for g in goals() if not g.get("completed_at") and not g.get("plan")]
+def week_view(start: date) -> dict:
+    ensure_day()
+    start = monday(start)
+    end = start + timedelta(days=6)
+    gs = goals()
+    by_id, inputs = {g["id"]: g for g in gs}, {g["id"]: GO.progress(g) for g in gs}
+    rows = [task_view(t, by_id, inputs) for t in tasks_between(start, end)]
+    pl = plan()
+    if start > config.today():      # the weeks to come: the tasks the algorithm would write, not stored yet
+        order = _order(gs, pl)
+        hours = {k: v for k, v in pl["weeks"].get(start.isoformat(), {}).items() if k in order}
+        for t in SP.week_tasks(hours, order, difficulty() or "hunter", [start + timedelta(days=i) for i in range(7)]):
+            g = by_id[t["goal_id"]]
+            rows.append({"id": None, "kind": "plan", "text": g["name"], "goal": g["name"], "goal_id": g["id"], "day": t["day"],
+                         "hours": t["hours"], "done": False, "xp": round(t["hours"] * P.hour_rate(inputs[g["id"]]))})
+    days = [{"date": (d := (start + timedelta(days=i)).isoformat()), "tasks": [t for t in rows if t["day"] == d]}
+            for i in range(7)]
+    return {"start": start.isoformat(), "end": end.isoformat(), "days": days, "milestones": milestones([start.isoformat()], pl)}
+
+
+def pct(g: dict, inp: dict) -> float:
+    if g.get("completed_at"):
+        return 1.0
+    t = inp["gtype"]
+    if t == "planned":
+        return min(1.0, inp["used"] / inp["hours"]) if inp["hours"] else 0.0
+    if t == "tracked":
+        m = inp["metric"]
+        return P.metric_fraction(m, inp["current"]) if m and m.get("start") is not None else 0.0
+    if t == "challenge":
+        return min(1.0, inp["streak"] / max(1, inp["count"]))
+    return inp["done"] / max(1, inp["total"])
 
 
 def roadmap_view() -> dict:
-    gs = goals()
-    M, inputs = model(gs)
-    months = season_months()
-    rows, undated = [], []
-    for g in gs:
-        pct = M["goals"][g["id"]]["xp"] / M["goals"][g["id"]]["max"] if M["goals"][g["id"]]["max"] else 0
-        item = {"id": g["id"], "name": g["name"], "priority": g["priority"], "category": g["category"],
-                "start": g.get("start"), "end": g.get("end"), "pct": pct, "done": bool(g.get("completed_at"))}
-        (rows if g.get("start") and g.get("end") else undated).append(item)
+    ensure_day()
+    pl, months = plan(), season_months()
+    if not months:
+        return {"months": [], "weeks": {}, "rows": [], "nodes": [], "milestones": [], "hours": {}, "month_hours": {},
+                "difficulty": difficulty()}
+    first, last = months[0] + "-01", season_end().isoformat()
+    rows, nodes = [], []
+    for g in goals():
+        i, inp = pl["info"].get(g["id"]), GO.progress(g)
+        if g.get("failed_at"):
+            continue
+        if i:
+            a, b = GO.iso(i["start"]) or config.today().isoformat(), GO.iso(i["end"]) or "9999-12-31"
+        else:
+            a, b = g.get("began") or first, g["completed_at"][:10]
+        steps = [{"text": s["text"], "due": s["date"], "done": bool(s.get("done_at"))} for s in GO.checks(g) if s.get("date")]
+        item = {"id": g["id"], "name": g["name"], "priority": g["priority"], "type": g.get("gtype"), "start": min(a, b),
+                "end": b, "pct": pct(g, inp), "done": bool(g.get("completed_at")), "steps": steps}
+        if item["start"] <= last:
+            rows.append(dict(item, start=max(item["start"], first), end=min(b, last), over=b > last))
+        if i:
+            nodes.append(dict(item, end=GO.iso(i["end"]), deadline=g.get("deadline"), slack=i["slack"], crit=i["crit"], late=i["late"],
+                              deps=[d for d in g.get("deps") or [] if d in pl["info"]],
+                              hours=g.get("hours") if g.get("gtype") == "planned" else None, used=inp.get("used")))
     rows.sort(key=lambda r: (r["start"], r["end"], r["priority"]))
-    ms = db.q("SELECT m.* FROM milestones m JOIN goals g ON g.id=m.goal_id WHERE g.season=? ORDER BY m.month, m.week, m.id",
-              (season(),)) if season() is not None else []
-    by_id = {g["id"]: g for g in gs}
-    milestones = [{"id": m["id"], "goal_id": m["goal_id"], "goal": _goal_label(by_id.get(m["goal_id"])),
-                   "month": m["month"], "week": m["week"], "text": m["text"], "done": bool(m["done_at"])}
-                  for m in ms if m["goal_id"] in by_id]
-    sp = season_plan()
-    plan = (sp or {}).get("payload", {}).get("plan") or {}
-    steps = {gid: [x for x in st if x.get("start")] for gid, st in (plan.get("steps") or {}).items() if gid in by_id}
-    weeks = {w: {gid: h for gid, h in row.items() if gid in by_id} for w, row in (plan.get("weeks") or {}).items()}
-    return {"months": months, "weeks": {mo: weeks_of_month(mo) for mo in months}, "rows": rows,
-            "undated": undated, "milestones": milestones, "plan_approved": db.kv_get("plan_approved_at"),
-            "difficulty": difficulty(), "steps": steps, "hours": weeks, "month_hours": SP.month_hours(weeks),
-            "warnings": [w for w in plan.get("warnings") or [] if w["goal_id"] in by_id],
-            "finish": plan.get("finish") or {}, "habits": plan.get("habits") or []}
-
-
-def metric_text(g: dict) -> str:
-    m, cur = metric_state(g)
-    if not m:
-        return ""
-    fmt, unit, tgt = m.get("fmt") or "n", m.get("unit") or "", m.get("target")
-    if cur is None:
-        return "no measure yet → " + fmt_value(tgt, fmt, unit)
-    return fmt_value(cur, fmt, unit) + " → " + fmt_value(tgt, fmt, unit)
+    wk = {mo: weeks_of_month(mo) for mo in months}
+    hours = {w: {gid: round(h, 1) for gid, h in row.items() if pl["info"][gid]["kind"] == "work"}
+             for w, row in pl["weeks"].items() if w <= last}
+    all_weeks = sorted({w for ws in wk.values() for w in ws})
+    return {"months": months, "weeks": wk, "rows": rows, "nodes": nodes, "milestones": milestones(all_weeks, pl),
+            "difficulty": difficulty(), "hours": hours, "month_hours": SP.month_hours(hours)}
 
 
 def fmt_value(v, fmt: str, unit: str = "") -> str:
@@ -288,127 +527,123 @@ def fmt_value(v, fmt: str, unit: str = "") -> str:
         s = int(round(float(v)))
         return f"{s // 60}:{s % 60:02d}"
     if fmt == "eur":
-        return f"€{float(v) / 1000:.1f}k" if abs(float(v)) >= 1000 else f"€{float(v):.0f}"
-    num = f"{float(v):g}"
-    return f"{num} {unit}".strip()
+        return f"€{float(v):,.0f}"
+    return f"{round(float(v), 1):g} {unit}".strip()
+
+
+def value_text(g: dict, v) -> str:
+    m = g.get("metric") or {}
+    return fmt_value(v, m.get("fmt") or "n", m.get("unit") or "")
+
+
+def goal_row(g: dict, pl: dict) -> dict:
+    """A goal as the lists show it."""
+    inp = GO.progress(g)
+    i, t, why = pl["info"].get(g["id"]) or {}, inp["gtype"], paused(g)
+    moved = [h for h in g.get("history") or [] if h["t"] == "deadline"]
+    out = {"id": g["id"], "name": g["name"], "text": g.get("fixed_text") or g["text"], "category": g["category"],
+           "priority": g["priority"], "type": t, "stats": stat_label(g), "xp": P.goal_xp(inp), "max": P.goal_value(g),
+           "pct": pct(g, inp), "deadline": g.get("deadline"), "expected": GO.iso(i.get("end")), "gold": bool(g.get("gold")),
+           "done": bool(g.get("completed_at")), "failed": bool(g.get("failed_at")), "late": bool(i.get("late")), "paused": why,
+           "closed_on": (g.get("completed_at") or g.get("failed_at") or "")[:10] or None, "was": moved[0]["from"] if moved else None,
+           "keep": P.goal_xp(dict(inp, completed=False)),
+           "flag": "Overdue" if why == "deadline" else "Hours used up" if why else "At risk" if i.get("late") else ""}
+    if t == "planned":
+        out.update(used=inp["used"], hours=inp["hours"], info=f"{fmt_h(inp['used'])} / {fmt_h(inp['hours'])} h")
+    elif t == "tracked":
+        m = inp["metric"] or g.get("metric") or {}
+        cur = inp["current"]
+        out.update(metric=m, current=cur, info=(value_text(g, cur) if cur is not None else "—") + " / " + value_text(g, m.get("target")))
+    elif t == "challenge":
+        out.update(streak=inp["streak"], count=inp["count"], unit=(g.get("chal") or {}).get("unit") or "day",
+                   info=f"streak {inp['streak']} / {inp['count']}")
+    else:
+        out.update(info=f"{inp['done']} / {inp['total']} step{'s' if inp['total'] != 1 else ''}")
+    return out
 
 
 def goals_view() -> dict:
-    gs = goals()
-    M, inputs = model(gs)
-    out = []
-    for g in gs:
-        x = M["goals"][g["id"]]
-        shares = P.clean_shares(g.get("shares"))
-        m, cur = metric_state(g)
-        out.append({"id": g["id"], "name": g["name"], "text": g["text"], "category": g["category"],
-                    "priority": g["priority"], "complexity": g["complexity"], "tbd": bool(g["tbd"]),
-                    "stats": [P.KEY[s] for s in shares], "kind": inputs[g["id"]]["kind"], "metric": m,
-                    "current": cur, "metric_text": metric_text(g) if m else "", "xp": x["xp"], "max": x["max"],
-                    "done": bool(g.get("completed_at")), "deadline": g.get("deadline"), "start": g.get("start"),
-                    "end": g.get("end"), "steps": g.get("steps") or [], "gold": bool(g.get("gold")),
-                    "work_left": g.get("work_left")})
-    nxt = db.q1("SELECT * FROM goals WHERE season=? AND removed_at IS NULL AND completed_at IS NULL AND deadline>=? "
-                "ORDER BY deadline LIMIT 1", (season(), config.today().isoformat())) if season() is not None else None
-    cats = []
-    for g in gs:
-        if g["category"] not in cats:
-            cats.append(g["category"])
-    return {"goals": out, "categories": cats,
-            "next_deadline": {"date": nxt["deadline"], "name": nxt["name"]} if nxt else None}
+    ensure_day()
+    pl, today = plan(), config.today().isoformat()
+    rows = [goal_row(g, pl) for g in goals()]
+    nxt = sorted((r["deadline"], r["name"]) for r in rows if r["deadline"] and r["deadline"] >= today and not r["closed_on"])
+    return {"active": [r for r in rows if not r["closed_on"]],
+            "closed": sorted((r for r in rows if r["closed_on"]), key=lambda r: r["closed_on"], reverse=True),
+            "fix": [fix_view(g) for g in goals("fix")],
+            "next_deadline": {"date": nxt[0][0], "name": nxt[0][1]} if nxt else None}
 
 
-# ---------------------------------------------------------------- user actions (direct, not proposals)
-
-def log(kind: str, text: str) -> None:
-    db.insert("log", {"at": now_iso(), "kind": kind, "text": text})
-
-
-def set_task_done(task_id: int, done: bool) -> dict:
-    with db.tx():
-        t = db.get("tasks", task_id)
-        if not t:
-            raise KeyError("attività non trovata")
-        if bool(t["done_at"]) == done:
-            return t
-        g = goal(t.get("goal_id"))
-        if done:
-            gs = goals()
-            by_id = {x["id"]: x for x in gs}
-            _, inputs = model(gs)
-            xp = task_xp(t, inputs, by_id) if g else 0
-            db.update("tasks", task_id, {"done_at": now_iso(), "xp": xp})
-            if g and g.get("kind") != "m":
-                db.update("goals", g["id"], {"work_left": max(0, int(g.get("work_left") or 0) - int(t.get("difficulty") or 0))})
-            log("task", f"+{xp} XP · {t['text']}")
-        else:
-            db.update("tasks", task_id, {"done_at": None, "xp": None})
-            if g and g.get("kind") != "m":
-                db.update("goals", g["id"], {"work_left": int(g.get("work_left") or 0) + int(t.get("difficulty") or 0)})
-            log("task", f"undone · {t['text']}")
-        return db.get("tasks", task_id)
+def fix_view(g: dict) -> dict:
+    f = g.get("fix") or {}
+    return {"id": g["id"], "category": g["category"], "priority": g["priority"], "orig": g["text"], "miss": f.get("miss") or [],
+            "text": f.get("text") or g["text"], "type": g.get("gtype") or "planned", "unit": f.get("unit"),
+            "start": f.get("start"), "target": f.get("target")}
 
 
-def add_task(text: str, day: str | None = None, goal_id: str | None = None, minutes: int | None = None,
-             difficulty: int | None = None, metric_delta=None, source: str = "adhoc", change: db.Change | None = None) -> int:
-    text = (text or "").strip()
-    if not text:
-        raise ValueError("testo vuoto")
-    if goal_id and not goal(goal_id):
-        raise ValueError(f"obiettivo {goal_id} non trovato")
-    day = (parse_day(day) or config.today()).isoformat()
-    data = {"text": text[:300], "day": day, "goal_id": goal_id or None, "minutes": minutes,
-            "difficulty": normalize_difficulty(difficulty) if goal_id else None,
-            "metric_delta": metric_delta, "source": source, "created_at": now_iso()}
-    return change.insert("tasks", data) if change else db.insert("tasks", data)
+def _burn(g: dict, inp: dict, i: dict, pl: dict) -> dict:
+    """The burn-down of a planned goal: hours left day by day, and the forecast."""
+    today = config.today()
+    end = min(today, parse_day(g.get("completed_at") or g.get("failed_at")) or today)
+    done, jumps = {}, {}
+    for t in db.q("SELECT done_at, COALESCE(worked,hours,0) h FROM tasks WHERE goal_id=? AND done_at IS NOT NULL", (g["id"],)):
+        done[t["done_at"][:10]] = done.get(t["done_at"][:10], 0) + t["h"]
+    for h in g.get("history") or []:
+        if h["t"] == "hours":
+            jumps[h["at"][:10]] = jumps.get(h["at"][:10], 0) + (h["to"] or 0) - (h["from"] or 0)
+    a = min([GO.began(g), end] + [parse_day(k) for k in done])
+    left = inp["hours"] - sum(jumps.values())
+    total, real = left, [[a.isoformat(), round(left, 2)]]
+    for k in sorted(set(done) | set(jumps)):
+        if k in done:
+            left = max(0.0, left - done[k])
+            real.append([k, round(left, 2)])
+        if k in jumps:
+            left = max(0.0, left + jumps[k])
+            real.append([k, round(left, 2)])
+    if g.get("completed_at"):
+        left = 0.0
+    real.append([end.isoformat(), round(left, 2)])
+    fore, rem = [], left
+    if i.get("end") and i.get("kind") == "work":
+        fore = [[today.isoformat(), round(left, 2)]]
+        for w in sorted(pl["weeks"]):
+            h = pl["weeks"][w].get(g["id"], 0)
+            if h:
+                rem = max(0.0, rem - h)
+                fore.append([min(SP.sunday(parse_day(w)), i["end"]).isoformat(), round(rem, 2)])
+        fore[-1] = [i["end"].isoformat(), 0]
+    return {"start": a.isoformat(), "total": round(total, 2), "top": max(x[1] for x in real), "real": real, "fore": fore}
 
 
-def normalize_difficulty(d) -> int:
-    try:
-        d = int(d)
-    except (TypeError, ValueError):
-        return 2
-    return min(P.DIFFICULTIES, key=lambda x: (abs(x - d), x))
-
-
-def add_measure(goal_id: str, value: float, note: str = "", change: db.Change | None = None) -> int:
-    g = goal(goal_id)
-    if not g or g.get("kind") != "m":
-        raise ValueError("obiettivo senza metrica")
-    data = {"goal_id": goal_id, "value": float(value), "at": now_iso(), "note": note}
-    rid = change.insert("measures", data) if change else db.insert("measures", data)
-    log("measure", f"{g['name']}: {value:g}")
-    return rid
-
-
-def set_completed(goal_id: str, completed: bool, change: db.Change | None = None) -> None:
-    g = goal(goal_id)
-    if not g:
-        raise KeyError("obiettivo non trovato")
-    data = {"completed_at": now_iso() if completed else None}
-    (change.update if change else lambda t, k, d: db.update(t, k, d))("goals", goal_id, data)
-    log("goal", ("completed · " if completed else "reopened · ") + g["name"])
-
-
-def set_milestone_done(mid: int, done: bool) -> None:
-    db.update("milestones", mid, {"done_at": now_iso() if done else None})
-
-
-def set_goal_span(goal_id: str, start: str | None, end: str | None) -> None:
-    a, b = parse_day(start), parse_day(end)
-    if (start and not a) or (end and not b):
-        raise ValueError("data non valida")
-    if a and b and b < a:
-        a, b = b, a
-    db.update("goals", goal_id, {"start": a.isoformat() if a else None, "end": b.isoformat() if b else None})
-
-
-def month_label(month: str) -> str:
-    return f"{MONTHS[int(month[5:7]) - 1]} {month[:4]}"
-
-
-def to_dt(s: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(s)
-    except (TypeError, ValueError):
-        return None
+def goal_view(goal_id: str) -> dict:
+    """The page of a goal."""
+    ensure_day()
+    g, pl, today = need(goal_id), plan(), config.today()
+    if g.get("state") == "fix":
+        return dict(fix_view(g), fix=True)
+    r, i = goal_row(g, pl), pl["info"].get(goal_id) or {}
+    by_id = {x["id"]: x for x in goals()}
+    link = lambda x: {"id": x["id"], "name": x["name"], "priority": x["priority"]}  # noqa: E731
+    out = {**r, "complexity": g["complexity"], "note": g["text"], "week_max": g.get("week_max"), "began": g.get("began"),
+           "cadence": g.get("cadence") or "month", "history": list(reversed(g.get("history") or [])),
+           # a later date written in the note ("data limite") stays visible
+           "hard": max([d for d in notes.dates(g["text"]) if d > (g.get("deadline") or "9")], default=None),
+           "checks": [{"i": k, "text": s["text"], "date": s.get("date"), "done": bool(s.get("done_at"))}
+                      for k, s in enumerate(GO.checks(g))],
+           "depends": [link(by_id[d]) for d in g.get("deps") or [] if d in by_id],
+           "unlocks": [link(x) for x in by_id.values() if goal_id in (x.get("deps") or [])]}
+    if r["type"] == "planned":
+        out["burn"] = _burn(g, GO.progress(g), i, pl)
+        out["next"] = [{"day": t["day"], "text": t["text"], "hours": t["hours"]} for t in tasks_between(today, SP.sunday(today))
+                       if t["goal_id"] == goal_id and not t["done_at"]][:5]
+    elif r["type"] == "tracked":
+        s = GO.tracked(g, today)
+        out["track"] = {k: s[k] for k in ("rows", "due", "late", "last", "no_recent", "ahead", "expected", "next", "reached",
+                                          "metric", "current")}
+    elif r["type"] == "challenge":
+        c = GO.challenge(g, today)
+        days = lambda xs: sorted(p.isoformat() for p in xs)  # noqa: E731
+        out["chal"] = {"unit": c["unit"], "count": c["count"], "streak": c["streak"], "best": c["best"], "first": GO.iso(c["first"]),
+                       "missed": days(c["missed"]), "ticks": days(c["at"]), "lost": days(c["lost"]), "due": c["due"].isoformat(),
+                       "runs": [{"from": x["from"].isoformat(), "n": x["n"]} for x in reversed(c["runs"])], "reached": c["reached"]}
+    return out

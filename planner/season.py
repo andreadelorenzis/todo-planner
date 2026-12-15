@@ -1,18 +1,16 @@
-"""The season plan without AI: the hours of focused work of every week, given to the steps of the goals.
+"""The season plan without AI: the hours of focused work of every week, given to the goals.
 
-Difficulty sets the hours of a work day and the rest days. Every week, from today to the end of the season:
-1. habits (training, routines) get at most half of the week's hours: those already running first, then new ones
-   in priority order if their weekly hours fit; a habit with a number of weeks ends after them;
-2. the rest goes to the steps of the goals: P1 before P2 before P3, at equal priority the nearest due date first;
-   a goal waits for the goals it depends on; one goal takes at most half of these hours while others are
-   waiting, then the hours left go to whoever still has work.
+Difficulty sets the hours of a work day and the rest days. Every week, from today on:
+1. challenges with hours (training, routines) get at most half of the week's hours: those already running first,
+   then new ones in priority order if their weekly hours fit;
+2. the rest goes to the planned goals: P1 before P2 before P3, at equal priority the nearest deadline first; a goal
+   waits for the goals it depends on and never takes more than its weekly maximum; one goal takes at most half of
+   these hours while others are waiting, then the hours left go to whoever still has work.
 
-A goal's estimate (goals.plan, from the AI):
-  {"steps": [{"text", "hours", "due", "source": "note"|"ai"}], "depends_on": [goal ids],
-   "habit_hours": hours per week or null, "habit_weeks": weeks or null (until the deadline or the season's end),
-   "estimated_at": iso time}
+week_tasks() turns the hours of the running week into generic daily tasks.
 """
 import calendar
+import math
 from datetime import date, timedelta
 
 MODES = {
@@ -40,225 +38,142 @@ def monday(d: date) -> date:
     return d - timedelta(days=d.weekday())
 
 
-def _day(s) -> date | None:
-    try:
-        return date.fromisoformat(str(s)[:10]) if s else None
-    except ValueError:
-        return None
+def sunday(d: date) -> date:
+    return monday(d) + timedelta(days=6)
 
 
-def _work_days(w: date, start: date, end: date, rest: tuple) -> int:
-    return sum(1 for i in range(7) if start <= w + timedelta(days=i) <= end and i not in rest)
+def season_end(year: int) -> date:
+    return date(year, 12, calendar.monthrange(year, 12)[1])
 
 
-def pack(goals: list[dict], mode_id: str, start: date, end: date, done_hours: dict | None = None) -> dict:
-    """goals: {id, priority, position, deadline, completed, plan}; done_hours: hours already worked per goal
-    (they use up its steps in order). Returns weeks {monday: {goal: hours}}, steps {goal: [{start, end}]},
-    finish {goal: date|None}, spans, warnings, p1_by."""
+def _work_days(a: date, b: date, rest: tuple) -> int:
+    return sum(1 for i in range((b - a).days + 1) if (a + timedelta(days=i)).weekday() not in rest)
+
+
+def pack(goals: list[dict], mode_id: str, start: date, end: date) -> dict:
+    """goals: {id, priority, position, deadline (date|None), deps, not_before (date|None), kind} and
+      kind "work":  left (hours), week_max
+      kind "habit": hours (a week), weeks (still to do), started
+      kind "fixed": until (date): not packed, only goals that depend on it wait for that date
+    Returns weeks {monday: {goal: hours}}, spans {goal: (start, end)}, finish {goal: date|None}."""
     m = mode(mode_id)
-    done_hours = done_hours or {}
     by_id = {g["id"]: g for g in goals}
-    work, habits = {}, {}
-    for g in goals:
-        p = g.get("plan") or {}
-        if g.get("completed") or not p:
-            continue
-        if p.get("habit_hours"):
-            weeks_ = p.get("habit_weeks")
-            habits[g["id"]] = {"h": float(p["habit_hours"]), "left": int(weeks_) if weeks_ else None,
-                               "start": None, "end": None}
-            continue
-        left = float(done_hours.get(g["id"], 0))
-        steps = []
-        for i, s in enumerate(p.get("steps") or []):
-            h = max(0.0, float(s.get("hours") or 0))
-            used = min(h, left)
-            left -= used
-            steps.append({"i": i, "rem": h - used, "due": _day(s.get("due")), "start": None, "end": None,
-                          "done": h - used <= EPS})
-        if any(not s["done"] for s in steps):
-            work[g["id"]] = steps
-    finished = {gid: None for gid in list(work) + list(habits)}
+    left = {g["id"]: float(g["left"]) for g in goals if g["kind"] == "work" and g["left"] > EPS}
+    habit = {g["id"]: int(g["weeks"]) for g in goals if g["kind"] == "habit" and g["weeks"] > 0}
+    finish: dict[str, date] = {g["id"]: g["until"] for g in goals if g["kind"] == "fixed"}
+    began: dict[str, date] = {}
     weeks: dict[str, dict] = {}
+    waits = set(left) | set(habit) | set(finish)
+
+    def ready(gid, w):
+        g = by_id[gid]
+        if g.get("not_before") and g["not_before"] > sunday(w):
+            return False
+        return all(d not in waits or (d in finish and finish[d] < max(w, start)) for d in g.get("deps") or [])
 
     def key(gid):
         g = by_id[gid]
-        dues = [s["due"] for s in work[gid] if not s["done"] and s["due"]]
-        nxt = min(dues) if dues else (_day(g.get("deadline")) or date.max)
-        return PRIO.get(g.get("priority"), 3), nxt, g.get("position") or 0
-
-    def blocked(gid, w):
-        for dep in (by_id[gid].get("plan") or {}).get("depends_on") or []:
-            if dep in habits and habits[dep]["left"] is None:      # an open-ended habit only has to be running
-                if habits[dep]["start"] is None or habits[dep]["start"] >= w:
-                    return True
-            elif (dep in work or dep in habits) and (finished.get(dep) is None or finished[dep] >= w):
-                return True
-        return False
-
-    def hkey(gid):
-        g = by_id[gid]
-        return PRIO.get(g.get("priority"), 3), g.get("position") or 0
-
-    def give(gid, hours, w):
-        got = 0.0
-        for s in work[gid]:
-            if s["done"] or got >= hours - EPS:
-                continue
-            take = min(s["rem"], hours - got)
-            s["rem"] -= take
-            got += take
-            s["start"] = s["start"] or w
-            s["end"] = w
-            if s["rem"] <= EPS:
-                s["done"] = True
-        if all(s["done"] for s in work[gid]):
-            finished[gid] = w
-        return got
-
-    def need(gid, w, share):
-        """Hours the goal needs this week so that no date of its steps, nor its deadline, is missed if it gets
-        `share` hours in each of the following weeks; and the first date at stake."""
-        targets, cum = [], 0.0
-        for s in work[gid]:
-            cum += 0 if s["done"] else s["rem"]
-            if s["due"] and not s["done"]:
-                targets.append((s["due"], cum))
-        dl = _day(by_id[gid].get("deadline"))
-        if dl:
-            targets.append((dl, cum))
-        best, first, late = 0.0, date.max, True
-        for d, c in targets:
-            # the weeks that end by the date (work is counted done on the Sunday of its week)
-            weeks_left = (d - (w + timedelta(days=6))).days // 7 + 1 if d >= w + timedelta(days=6) else 0
-            n = c if weeks_left <= 0 else c - (weeks_left - 1) * share
-            if n > best + EPS:
-                best = n
-            if n > EPS:
-                first, late = min(first, d), late and weeks_left <= 0
-        return best, (late, first)          # dates already missed come after the ones that can still be kept
+        return PRIO.get(g.get("priority"), 3), g.get("deadline") or date.max, g.get("position") or 0
 
     w = monday(start)
-    while w <= end:
-        days = _work_days(w, start, end, m["rest"])
+    while w <= end and (left or habit):
+        a, b = max(w, start), min(sunday(w), end)
+        days = _work_days(a, b, m["rest"])
         cap = m["hours"] * days
-        row = {}
-        full = 7 - len(m["rest"]) or 7
-        hbudget = cap / 2
-        running = [gid for gid in habits if habits[gid]["start"] and finished[gid] is None]
-        waiting = [gid for gid in habits if not habits[gid]["start"] and not blocked(gid, w)]
-        for gid in sorted(running, key=hkey) + sorted(waiting, key=hkey):
-            hb = habits[gid]
-            dl = _day(by_id[gid].get("deadline"))
-            if dl and dl < w:
+        row: dict[str, float] = {}
+        # challenges
+        budget = cap / 2
+        for gid in sorted(habit, key=lambda x: (not (by_id[x].get("started") or x in began),) + key(x)):
+            g = by_id[gid]
+            running = g.get("started") or gid in began
+            if not running and (not ready(gid, w) or g["hours"] * days / 7 > budget + EPS):
                 continue
-            h = hb["h"] * days / full
-            if h <= EPS or (not hb["start"] and h > hbudget + EPS):
-                continue
-            h = min(h, hbudget)
-            if h <= EPS:
-                continue
+            h = min(g["hours"] * (b - a).days / 6 if (b - a).days < 6 else g["hours"], budget)
+            budget -= h
             row[gid] = h
-            hbudget -= h
-            hb["start"] = hb["start"] or w
-            hb["end"] = w
-            if hb["left"] is not None and days:
-                hb["left"] -= 1
-                if hb["left"] <= 0:
-                    finished[gid] = w
+            began.setdefault(gid, a)
+            habit[gid] -= 1
+            if habit[gid] <= 0:
+                finish[gid] = b
+        for gid in [x for x in habit if habit[x] <= 0]:
+            del habit[gid]
         avail = cap - sum(row.values())
-        active = sorted((gid for gid in work if finished[gid] is None and not blocked(gid, w)), key=key)
-        # a date that waiting one more week would miss jumps the queue, whatever the priority
+
+        def room(gid):
+            return max(0.0, min(left[gid], (by_id[gid].get("week_max") or 1e9) - row.get(gid, 0)))
+
+        def give(gid, hours):
+            nonlocal avail
+            h = min(hours, room(gid), avail)
+            if h <= EPS:
+                return
+            row[gid] = row.get(gid, 0) + h
+            left[gid] -= h
+            avail -= h
+            began.setdefault(gid, a)
+
+        active = sorted((gid for gid in left if ready(gid, w)), key=key)
+        # a deadline that waiting one more week would miss jumps the queue, whatever the priority
         share = avail / 2
         urgent = []
         for gid in active:
-            n, first = need(gid, w, share)
+            dl = by_id[gid].get("deadline")
+            if not dl:
+                continue
+            after = max(0, (dl - sunday(w)).days // 7)             # whole weeks left after this one
+            n = left[gid] - after * min(share, by_id[gid].get("week_max") or share)
             if n > EPS:
-                urgent.append((first, key(gid)[0], by_id[gid].get("position") or 0, gid, n))
+                urgent.append((dl < w, dl, key(gid), gid, n))      # dates already missed come last
         for *_, gid, n in sorted(urgent):
-            if avail <= EPS:
-                break
-            got = give(gid, min(n, avail), w)
-            row[gid] = row.get(gid, 0) + got
-            avail -= got
-        active = [gid for gid in active if finished[gid] is None]
-        if active and avail > EPS:
-            half = avail / 2 if len(active) > 1 else avail
-            for gid in active:
-                if avail <= EPS:
-                    break
-                got = give(gid, min(half, avail), w)
-                row[gid] = row.get(gid, 0) + got
-                avail -= got
-            for gid in active:
-                if avail <= EPS:
-                    break
-                if finished[gid] is None:
-                    got = give(gid, avail, w)
-                    row[gid] = row.get(gid, 0) + got
-                    avail -= got
-        weeks[w.isoformat()] = {gid: round(h, 1) for gid, h in row.items() if h > 0.05}
+            give(gid, n)
+        half = avail / 2 if len(active) > 1 else avail
+        for gid in active:
+            give(gid, half)
+        for gid in active:
+            give(gid, avail)
+        for gid in [x for x in left if left[x] <= EPS]:
+            dl = by_id[gid].get("deadline")
+            fits = dl and a <= dl <= b and row.get(gid, 0) <= m["hours"] * _work_days(a, dl, m["rest"]) + EPS
+            finish[gid] = dl if fits else b
+            del left[gid]
+        weeks[w.isoformat()] = {gid: round(h, 2) for gid, h in row.items() if h > 0.05}
         w += timedelta(days=7)
-
-    sunday = lambda d: d + timedelta(days=6)  # noqa: E731
-    steps_out, warnings, finish, spans = {}, [], {}, {}
-    for gid, steps in work.items():
-        g = by_id[gid]
-        plan_steps = (g.get("plan") or {}).get("steps") or []
-        out = []
-        for s in steps:
-            ps = plan_steps[s["i"]]
-            out.append({"text": ps.get("text") or "", "source": ps.get("source") or "ai", "hours": ps.get("hours"),
-                        "due": s["due"].isoformat() if s["due"] else None,
-                        "start": s["start"].isoformat() if s["start"] else None,
-                        "end": min(sunday(s["end"]), end).isoformat() if s["end"] else None})
-            if s["due"] and not s["done"]:
-                warnings.append({"goal_id": gid, "text": f"“{plan_steps[s['i']]['text']}” does not fit before {s['due'].isoformat()}"})
-            elif s["due"] and s["end"] and min(sunday(s["end"]), end) > s["due"]:
-                warnings.append({"goal_id": gid, "text": f"“{plan_steps[s['i']]['text']}” ends the week of "
-                                 f"{s['end'].isoformat()}, after its date {s['due'].isoformat()}"})
-        steps_out[gid] = out
-        f = finished[gid]
-        dues = [x["due"] for x in steps if x["due"] and x["due"] <= end]
-        finish[gid] = max([min(sunday(f), end)] + dues).isoformat() if f else None   # an event on a date ends it
-        if f is None:
-            warnings.append({"goal_id": gid, "text": "does not fit in the season"})
-        else:
-            dl = _day(g.get("deadline"))
-            if dl and sunday(f) > dl:
-                warnings.append({"goal_id": gid, "text": f"ends the week of {f.isoformat()}, after the deadline {dl.isoformat()}"})
-        starts = [s["start"] for s in steps if s["start"]]
-        if starts:
-            spans[gid] = {"start": max(min(starts), start).isoformat(), "end": finish[gid] or end.isoformat()}
-    for gid, hb in habits.items():
-        if not hb["start"]:
-            warnings.append({"goal_id": gid, "text": "no room for this habit in the season"})
-            continue
-        last = sunday(hb["end"]) if hb["left"] is not None and finished[gid] else min(_day(by_id[gid].get("deadline")) or end, end)
-        spans[gid] = {"start": max(hb["start"], start).isoformat(), "end": min(last, end).isoformat()}
-        if hb["left"] is not None:
-            finish[gid] = spans[gid]["end"] if finished[gid] else None
-            if not finished[gid]:
-                warnings.append({"goal_id": gid, "text": "the habit does not end within the season"})
-    p1 = [finish[gid] for gid in finish if by_id[gid].get("priority") == "P1"]
-    return {"mode": mode_id, "start": start.isoformat(), "end": end.isoformat(), "week_hours": week_hours(mode_id),
-            "weeks": weeks, "steps": steps_out, "finish": finish, "spans": spans, "warnings": warnings,
-            "habits": list(habits), "p1_by": (max(p1) if p1 and all(p1) else None)}
+    out = {g["id"]: finish.get(g["id"]) for g in goals}
+    return {"weeks": weeks, "finish": out, "began": began}
 
 
-def month_of(week: str) -> str:
-    return week[:7]
+def half(x: float) -> float:
+    return math.floor(x * 2 + 0.5) / 2
+
+
+def week_tasks(hours: dict, order: list[str], mode_id: str, days: list[date], done_first: tuple[float, int] = (0, 0)) -> list[dict]:
+    """Generic tasks for the work days given, from the hours of each goal in the week. done_first: hours and tasks
+    already done on the first day. order: the goals by importance."""
+    m = mode(mode_id)
+    rest = {gid: half(h) or (0.5 if h > 0.05 else 0) for gid, h in hours.items()}
+    work = [d for d in days if d.weekday() not in m["rest"]]
+    out = []
+    for i, d in enumerate(work):
+        cap, room = m["hours"], m["tasks"][1]
+        if i == 0 and d == days[0]:
+            cap, room = cap - done_first[0], room - done_first[1]
+        n = len(work) - i
+        for gid in sorted((x for x in order if rest.get(x, 0) > 0), key=lambda x: (-rest[x], order.index(x))):
+            if room <= 0 or cap < 0.5:
+                break
+            h = min(rest[gid], max(1.0, half(rest[gid] / n + 0.24)), half(cap - 0.24) or 0.5)
+            out.append({"day": d.isoformat(), "goal_id": gid, "hours": h})
+            rest[gid] -= h
+            cap -= h
+            room -= 1
+    return out
 
 
 def month_hours(weeks: dict) -> dict:
     """{YYYY-MM: {goal: hours}}: a week counts in the month of its Monday."""
     out: dict[str, dict] = {}
     for w, row in weeks.items():
-        mo = out.setdefault(month_of(w), {})
+        mo = out.setdefault(w[:7], {})
         for gid, h in row.items():
             mo[gid] = round(mo.get(gid, 0) + h, 1)
     return out
-
-
-def season_end(year: int) -> date:
-    return date(year, 12, calendar.monthrange(year, 12)[1])

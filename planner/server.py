@@ -1,17 +1,19 @@
 """HTTP API of the goal planner (FastAPI) and the PWA. Every /api route but /api/health needs
 `Authorization: Bearer <TODO_TOKEN>`; /mcp needs MCP_TOKEN (default: the same token).
 
-  GET  /api/status | /api/today?date= | /api/week?start= | /api/roadmap | /api/goals
-  POST /api/tasks {text, day?, goal_id?}            an own todo (the AI proposes its goal and difficulty)
-  POST /api/tasks/{id}/done {done}                  -> {task, status}
+  GET  /api/status | /api/today?date= | /api/week?start= | /api/roadmap | /api/goals | /api/goals/{id} | /api/notices
+  POST /api/notices/{read|asked}                    the alerts are read; a decision was shown
+  POST /api/tasks {text, day?, goal_id?, hours?}    an own todo
+  POST /api/tasks/{id}/done {done, hours?}          hours = the ones really worked
+  POST /api/tasks/{id}/{suggest|link}               "Elabora": the AI proposes goal and hours; the user confirms
   DELETE /api/tasks/{id}                            an open todo
-  POST /api/milestones/{id}/done {done}
-  POST /api/goals/{id}/complete {completed}  | /api/goals/{id}/measure {value} | PATCH /api/goals/{id}/span
-  GET/POST /api/difficulty {mode, plan}             the modes with their P1 date; choosing one starts the season plan
+  POST /api/goals/{id}/{complete|fail|reopen|restart|undo|measure|tick|check|deps|hours|preview}  PATCH /api/goals/{id}
+  POST /api/fix/{id}/{suggest|draft|undo}  POST /api/fix/check {items}      the page "To fix"
+  GET/POST /api/difficulty {mode}                   the modes with their P1 date; choosing one makes the plan again
   GET  /api/note  POST /api/import/preview  POST /api/import/{id}/apply {confirm}  POST /api/import/{id}/cancel
   GET/POST /api/backups  POST /api/backups/{name}/restore {confirm}
   GET  /api/proposals  POST /api/proposals/{id}/{approve|reject|undo}
-  GET/POST/DELETE /api/chat   GET /api/jobs
+  GET/POST/DELETE /api/chat
   GET /api/push/key  POST /api/push/subscribe|unsubscribe|test
 """
 import secrets
@@ -24,15 +26,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import ai, assistant, backup, claude, config, db, game, importer, mcp_server, migrate, proposals, push, scheduler, season, tools
+from . import actions, ai, assistant, backup, claude, config, db, fix, game, importer, mcp_server, migrate, proposals, push, \
+    scheduler, season
 
 
 @asynccontextmanager
 async def lifespan(_app):
     db.conn()
     try:
-        migrate.old_todos()
-    except Exception as e:  # the old file is optional
+        migrate.run()
+    except Exception as e:
         print(f"[migrate] {e!r}", flush=True)
     stop = scheduler.start() if config.SCHEDULER else None
     async with mcp_server.endpoint.lifespan():
@@ -70,8 +73,9 @@ def health():
 
 @app.get("/api/status", dependencies=auth)
 def get_status():
-    return {**game.status(), "pending": len(proposals.listing("pending")), "jobs": _running_jobs(),
-            "ai": claude.available() is None, "today": config.today().isoformat(), "difficulty": game.difficulty()}
+    game.ensure_day()
+    return {**game.status(), "pending": len(proposals.listing("pending")),
+            "ai": claude.available() is None, "today": config.today().isoformat(), "difficulty": game.difficulty(), "notices": game.notices()}
 
 
 @app.get("/api/today", dependencies=auth)
@@ -94,59 +98,99 @@ def get_goals():
     return game.goals_view()
 
 
+@app.get("/api/goals/{goal_id}", dependencies=auth)
+def get_goal(goal_id: str):
+    return _do(lambda: game.goal_view(goal_id), changed=False)
+
+
+@app.get("/api/notices", dependencies=auth)
+def get_notices():
+    return game.notices()
+
+
+class KeyIn(BaseModel):
+    key: str = ""
+
+
+@app.post("/api/notices/{action}", dependencies=auth)
+def notices_seen(action: str, body: KeyIn | None = None):
+    if action == "read":
+        game.alerts_read()
+    elif action == "asked" and body and body.key:
+        game.asked(body.key)
+    else:
+        raise HTTPException(404, "azione sconosciuta")
+    return game.notices()
+
+
+def _do(fn, changed: bool = True):
+    """Runs a change: the errors of the rules become HTTP errors."""
+    try:
+        res = fn()
+    except KeyError as e:
+        raise HTTPException(404, str(e.args[0]) if e.args else "non trovato")
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    except claude.ClaudeError as e:
+        raise HTTPException(503, str(e))
+    if changed:
+        db.kv_set("last_change", game.now_iso())
+    return res
+
+
+def _changed(fn) -> dict:
+    """A change that can move XP: the answer carries the new status."""
+    res = _do(fn)
+    return {"status": game.status(), "result": res}
+
+
 # ---------------------------------------------------------------- tasks
 
 class TaskIn(BaseModel):
     text: str
     day: str | None = None
     goal_id: str | None = None
-
-
-def _classify_later(task_id: int, text: str) -> None:
-    def work():
-        try:
-            c = ai.classify_todo(text)
-        except claude.ClaudeError as e:
-            print(f"[todo] {e}", flush=True)
-            return
-        if not c:
-            return
-        t = db.get("tasks", task_id)
-        if not t or t["done_at"] or t["goal_id"]:
-            return
-        try:
-            proposals.create("update_task", {"task_id": task_id, "goal_id": c["goal_id"],
-                                             "difficulty": c["difficulty"], "metric_delta": c["metric_delta"]}, "todo")
-        except proposals.ProposalError as e:
-            print(f"[todo] {e}", flush=True)
-    if claude.available() is None:
-        threading.Thread(target=work, daemon=True).start()
+    hours: float | None = None
 
 
 @app.post("/api/tasks", dependencies=auth)
 def add_task(body: TaskIn):
-    try:
-        tid = game.add_task(body.text, body.day, body.goal_id, difficulty=2 if body.goal_id else None, source="adhoc")
-    except ValueError as e:
-        _bad(e)
-    if not body.goal_id:
-        _classify_later(tid, body.text)
-    db.kv_set("last_change", game.now_iso())
-    return {"id": tid}
+    return {"id": _do(lambda: actions.add_task(body.text, body.day, body.goal_id, body.hours))}
 
 
 class DoneIn(BaseModel):
     done: bool = True
+    hours: float | None = None
 
 
 @app.post("/api/tasks/{task_id}/done", dependencies=auth)
 def task_done(task_id: int, body: DoneIn):
-    try:
-        game.set_task_done(task_id, body.done)
-    except KeyError as e:
-        _bad(e, 404)
-    db.kv_set("last_change", game.now_iso())
-    return {"status": game.status()}
+    t = db.get("tasks", task_id)
+    g = game.goal(t.get("goal_id")) if t else None
+    before = game.GO.left_hours(g) if g else None
+    res = _changed(lambda: actions.set_task_done(task_id, body.done, body.hours))
+    res["result"] = {"goal": g["name"], "before": before, "left": game.GO.left_hours(g)} if g and g["gtype"] == "planned" else None
+    return res
+
+
+@app.post("/api/tasks/{task_id}/suggest", dependencies=auth)
+def task_suggest(task_id: int):
+    t = db.get("tasks", task_id)
+    if not t:
+        raise HTTPException(404, "attività non trovata")
+    gs = [g for g in game.goals() if g["gtype"] == "planned" and not game.closed(g)]
+    return _do(lambda: ai.link_todo(t["text"], gs), changed=False) if gs else {"goal_id": None, "hours": 1}
+
+
+class LinkIn(BaseModel):
+    goal_id: str
+    hours: float
+
+
+@app.post("/api/tasks/{task_id}/link", dependencies=auth)
+def task_link(task_id: int, body: LinkIn):
+    _do(lambda: actions.link_task(task_id, body.goal_id, body.hours))
+    return {"ok": True}
 
 
 @app.delete("/api/tasks/{task_id}", dependencies=auth)
@@ -156,33 +200,30 @@ def task_delete(task_id: int):
         raise HTTPException(404, "attività non trovata")
     if t["done_at"]:
         raise HTTPException(409, "un'attività fatta non si cancella")
+    if t["source"] == "plan":
+        raise HTTPException(409, "le attività del piano non si cancellano")
     db.delete("tasks", task_id)
     game.log("task", f"deleted · {t['text']}")
     return {"ok": True}
 
 
-@app.post("/api/milestones/{mid}/done", dependencies=auth)
-def milestone_done(mid: int, body: DoneIn):
-    if not db.get("milestones", mid):
-        raise HTTPException(404, "traguardo non trovato")
-    game.set_milestone_done(mid, body.done)
-    return {"ok": True}
-
-
 # ---------------------------------------------------------------- goals
 
-class CompleteIn(BaseModel):
-    completed: bool = True
-
-
-@app.post("/api/goals/{goal_id}/complete", dependencies=auth)
-def goal_complete(goal_id: str, body: CompleteIn):
-    try:
-        game.set_completed(goal_id, body.completed)
-    except KeyError as e:
-        _bad(e, 404)
-    db.kv_set("last_change", game.now_iso())
-    return {"status": game.status()}
+class GoalIn(BaseModel):
+    """The fields a change of a goal can carry; only the ones sent count."""
+    name: str | None = None
+    priority: str | None = None
+    complexity: int | None = None
+    deadline: str | None = None
+    not_before: str | None = None
+    hours: float | None = None
+    add_hours: float | None = None
+    week_max: float | None = None
+    start: float | None = None
+    target: float | None = None
+    cadence: str | None = None
+    count: int | None = None
+    steps: list[dict] | None = None
 
 
 class MeasureIn(BaseModel):
@@ -190,29 +231,108 @@ class MeasureIn(BaseModel):
     note: str = ""
 
 
+class TickIn(BaseModel):
+    period: str
+    done: bool = True
+
+
+class CheckIn(BaseModel):
+    index: int
+    done: bool = True
+
+
+class DepIn(BaseModel):
+    dep: str
+    on: bool = True
+
+
+@app.patch("/api/goals/{goal_id}", dependencies=auth)
+def goal_edit(goal_id: str, body: GoalIn):
+    return _changed(lambda: actions.edit(goal_id, body.model_dump(exclude_unset=True)))
+
+
+@app.post("/api/goals/{goal_id}/preview", dependencies=auth)
+def goal_preview(goal_id: str, body: GoalIn):
+    return _do(lambda: actions.preview(goal_id, body.model_dump(exclude_unset=True)), changed=False)
+
+
 @app.post("/api/goals/{goal_id}/measure", dependencies=auth)
 def goal_measure(goal_id: str, body: MeasureIn):
-    try:
-        game.add_measure(goal_id, body.value, body.note)
-    except ValueError as e:
-        _bad(e)
-    db.kv_set("last_change", game.now_iso())
-    return {"status": game.status()}
+    return _changed(lambda: actions.add_measure(goal_id, body.value, body.note))
 
 
-class SpanIn(BaseModel):
-    start: str | None = None
-    end: str | None = None
+@app.delete("/api/goals/{goal_id}/measure", dependencies=auth)
+def goal_unmeasure(goal_id: str):
+    return _changed(lambda: actions.drop_measures(goal_id))
 
 
-@app.patch("/api/goals/{goal_id}/span", dependencies=auth)
-def goal_span(goal_id: str, body: SpanIn):
-    if not game.goal(goal_id):
-        raise HTTPException(404, "obiettivo non trovato")
-    try:
-        game.set_goal_span(goal_id, body.start, body.end)
-    except ValueError as e:
-        _bad(e)
+@app.post("/api/goals/{goal_id}/tick", dependencies=auth)
+def goal_tick(goal_id: str, body: TickIn):
+    return _changed(lambda: actions.set_tick(goal_id, body.period, body.done))
+
+
+@app.post("/api/goals/{goal_id}/check", dependencies=auth)
+def goal_check(goal_id: str, body: CheckIn):
+    return _changed(lambda: actions.set_check(goal_id, body.index, body.done))
+
+
+@app.post("/api/goals/{goal_id}/deps", dependencies=auth)
+def goal_deps(goal_id: str, body: DepIn):
+    _do(lambda: actions.set_dep(goal_id, body.dep, body.on))
+    return game.roadmap_view()
+
+
+@app.post("/api/goals/{goal_id}/hours", dependencies=auth)
+def goal_hours(goal_id: str):
+    return {"hours": _do(lambda: ai.estimate_hours(game.need(goal_id)), changed=False)}
+
+
+@app.post("/api/goals/{goal_id}/reopen", dependencies=auth)
+def goal_reopen(goal_id: str, body: GoalIn):
+    return _changed(lambda: actions.reopen(goal_id, body.hours, body.deadline))
+
+
+@app.post("/api/goals/{goal_id}/{action}", dependencies=auth)
+def goal_action(goal_id: str, action: str):
+    fn = {"complete": actions.set_completed, "fail": actions.fail, "restart": actions.restart, "undo": actions.undo_goal}.get(action)
+    if not fn:
+        raise HTTPException(404, "azione sconosciuta")
+    return _changed(lambda: fn(goal_id))
+
+
+# ---------------------------------------------------------------- goals to fix
+
+class FixIn(BaseModel):
+    id: str = ""
+    text: str | None = None
+    type: str | None = None
+    start: float | None = None
+    target: float | None = None
+
+
+class FixesIn(BaseModel):
+    items: list[FixIn]
+
+
+@app.post("/api/fix/check", dependencies=auth)
+def fix_check(body: FixesIn):
+    return _do(lambda: fix.check([i.model_dump() for i in body.items]))
+
+
+@app.post("/api/fix/{goal_id}/draft", dependencies=auth)
+def fix_draft(goal_id: str, body: FixIn):
+    _do(lambda: fix.draft(goal_id, body.text, body.type, body.start, body.target))
+    return {"ok": True}
+
+
+@app.post("/api/fix/{goal_id}/suggest", dependencies=auth)
+def fix_suggest(goal_id: str):
+    return {"text": _do(lambda: fix.suggest(goal_id), changed=False)}
+
+
+@app.post("/api/fix/{goal_id}/undo", dependencies=auth)
+def fix_undo(goal_id: str):
+    _do(lambda: fix.back(goal_id))
     return {"ok": True}
 
 
@@ -244,43 +364,29 @@ def import_apply(import_id: int, body: ConfirmIn):
         res = importer.apply(import_id)
     except importer.ImportError_ as e:
         _bad(e, 409)
-    # with a difficulty the season plan follows, as a proposal; without one the app asks to choose it first
-    if game.difficulty():
-        res["plan_job"] = tools.start_plan_job("season", str(game.season()), "", "system")
-    else:
-        res["choose_difficulty"] = True
+    # without a difficulty the app asks to choose it first
+    res["choose_difficulty"] = not game.difficulty()
     return res
 
 
-# ---------------------------------------------------------------- difficulty and season plan
+# ---------------------------------------------------------------- difficulty
 
 @app.get("/api/difficulty", dependencies=auth)
 def get_difficulty():
-    """The modes with the date the P1 goals would be done by (the packer run for each)."""
-    missing = len(game.unestimated()) if game.season() is not None else 0
-    estimating = tools.running("plan_estimate") or tools.running("plan_season")
-    if missing and not estimating and claude.available() is None:
-        tools.start_plan_job("estimate", "", "", "system")
-        estimating = True
+    """The modes with the date the P1 goals would be done by (the plan made for each)."""
     modes = []
+    last = season.season_end(game.season()).isoformat() if game.season() else ""
     for mid, m in season.MODES.items():
-        plan = game.pack_now(mid) if game.season() is not None and not missing else None
-        p1_by, late = plan["p1_by"] if plan else None, False
-        if plan and not p1_by:
-            # not within the season: the date they would be done by if the plan went on
-            more = game.pack_now(mid, end=season.season_end(game.season() + 3))
-            p1_by, late = (more or {}).get("p1_by"), True
+        p1 = game.p1_by(mid) if game.season() is not None else None
         modes.append({"id": mid, "name": m["name"], "rank": m["rank"], "desc": m["desc"],
                       "tasks": f"{m['tasks'][0]}–{m['tasks'][1]}", "n": m["tasks"][1],
                       "focus": f"~{m['hours']:g} h", "rest": f"{len(m['rest'])} / wk" if m["rest"] else "None",
-                      "p1_by": p1_by, "p1_late": late, "week_hours": season.week_hours(mid)})
-    return {"current": game.difficulty(), "modes": modes, "missing": missing, "estimating": estimating,
-            "season": game.season(), "goals": len(game.goals()), "has_plan": game.season_plan() is not None}
+                      "p1_by": p1, "p1_late": bool(p1 and p1 > last), "week_hours": season.week_hours(mid)})
+    return {"current": game.difficulty(), "modes": modes, "season": game.season(), "goals": len(game.goals())}
 
 
 class DifficultyIn(BaseModel):
     mode: str
-    plan: bool = True
 
 
 @app.post("/api/difficulty", dependencies=auth)
@@ -291,10 +397,8 @@ def set_difficulty(body: DifficultyIn):
     db.kv_set("difficulty", body.mode)
     if old != body.mode:
         game.log("difficulty", f"{season.MODES[old]['name'] if old in season.MODES else 'none'} → {season.MODES[body.mode]['name']}")
-    res = {"ok": True, "difficulty": body.mode}
-    if body.plan and game.season() is not None:
-        res["plan_job"] = tools.start_plan_job("season", str(game.season()), "", "chat")
-    return res
+    game.replan()
+    return {"ok": True, "difficulty": body.mode}
 
 
 @app.post("/api/import/{import_id}/cancel", dependencies=auth)
@@ -318,12 +422,14 @@ def backup_restore(name: str, body: ConfirmIn):
     if not body.confirm:
         raise HTTPException(400, "serve la conferma")
     try:
-        return backup.restore(name)
+        res = backup.restore(name)
+        migrate.run()
+        return res
     except (ValueError, FileNotFoundError) as e:
         _bad(e, 404)
 
 
-# ---------------------------------------------------------------- proposals, chat, jobs
+# ---------------------------------------------------------------- proposals, chat
 
 @app.get("/api/proposals", dependencies=auth)
 def proposals_list(status: str | None = None):
@@ -367,15 +473,6 @@ def chat_send(body: ChatIn):
 def chat_clear():
     assistant.clear()
     return {"ok": True}
-
-
-def _running_jobs() -> list[dict]:
-    return db.q("SELECT * FROM jobs WHERE status='running' ORDER BY id DESC LIMIT 5")
-
-
-@app.get("/api/jobs", dependencies=auth)
-def jobs():
-    return db.q("SELECT * FROM jobs ORDER BY id DESC LIMIT 20")
 
 
 # ---------------------------------------------------------------- push
