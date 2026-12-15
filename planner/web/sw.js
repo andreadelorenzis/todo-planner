@@ -1,10 +1,10 @@
 // Service worker: the app shell is cached (opens offline), the API always goes to the network.
-const CACHE = "system-v15";
-const SHELL = ["/", "/app.css", "/app.js", "/manifest.webmanifest", "/icon-192.png",
+const CACHE = "system-v22";
+const SHELL = ["/", "/app.css", "/goals.js", "/pert.js", "/app.js", "/manifest.webmanifest", "/icon-192.png",
   "/fonts/inter-var.woff2", "/fonts/rajdhani-500.woff2", "/fonts/rajdhani-600.woff2", "/fonts/rajdhani-700.woff2"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -19,7 +19,7 @@ self.addEventListener("fetch", (e) => {
   e.respondWith(fetch(e.request).then((r) => {
     if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return r;
-  }).catch(() => caches.match(e.request).then((r) => r || caches.match("/"))));
+  }).catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match("/"))));
 });
 
 // Web Push: today's quests, new proposals

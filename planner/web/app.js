@@ -35,12 +35,13 @@ const dIcon = (id, size) => `<svg width="${size}" height="${size}" viewBox="0 0 
 const ls = window.localStorage;
 const S = {
   screen: ls.getItem("sys-screen") || "today",
-  status: null, today: null, week: null, weekStart: null, road: null, goals: null, note: null, props: [], chat: [], diff: null,
+  status: null, today: null, week: null, weekStart: null, road: null, goals: null, gd: null, goalId: ls.getItem("sys-goal") || "", note: null, props: [], chat: [], diff: null,
   ui: {
     menu: false, pgOpen: window.innerWidth > 900, layout: ls.getItem("sys-layout") || "side", milesOpen: true,
-    cat: "All", pri: "All", sort: "xp", months: null, mAnchor: null, gsel: [], gAnchor: null, view: "week", plus: false,
+    months: null, mAnchor: null, gsel: [], gAnchor: null, view: "week", rview: ls.getItem("sys-rview") || "gantt", pert: { v: null, sel: "", cut: null },
+    gtab: "active", gkind: "all", gfate: "all", fix: {}, fixBusy: "", gview: 0, gmonth: "", doneOpen: true, worked: {}, vals: {}, fresh: null,
     asst: false, atab: "chat", sending: false, imp: null, impKind: "new", impOk: false, impBusy: "", impErr: "",
-    modal: null, demo: false, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", loginErr: "",
+    modal: null, demo: false, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", undo: null, loginErr: "",
     draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: true, diffBusy: false, tip: null,
   },
 };
@@ -76,11 +77,11 @@ async function api(method, path, body) {
   return data;
 }
 
-function toast(text) {
-  S.ui.toast = text;
+function toast(text, undo = null) {
+  S.ui.toast = text; S.ui.undo = undo;
   render();
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => { S.ui.toast = ""; render(); }, 4200);
+  toast.t = setTimeout(() => { S.ui.toast = ""; S.ui.undo = null; render(); }, undo ? 7000 : 4200);
 }
 
 async function guard(fn) {
@@ -95,12 +96,17 @@ async function loadStatus() { S.status = await api("GET", "/api/status"); }
 
 async function loadScreen() {
   const s = S.screen;
-  if (s === "today") S.today = await api("GET", "/api/today");
+  if (s === "goal") {
+    const id = S.goalId;
+    if (!id) return go("goals");
+    const [g, all] = await Promise.all([api("GET", gurl(id)), api("GET", "/api/goals")]);
+    S.goals = all;
+    if (g.fix) { S.screen = "goals"; S.ui.gtab = "fix"; } else if (S.goalId === id) S.gd = g;
+  } else if (s === "today") S.today = await api("GET", "/api/today");
   else if (s === "week") S.week = await api("GET", "/api/week" + (S.weekStart ? `?start=${S.weekStart}` : ""));
   else if (s === "road") S.road = await api("GET", "/api/roadmap");
   else if (s === "goals") S.goals = await api("GET", "/api/goals");
   else if (s === "set") S.note = await api("GET", "/api/note");
-  if (s === "road" && !S.goals) S.goals = await api("GET", "/api/goals");
 }
 
 async function loadAssistant() {
@@ -119,6 +125,35 @@ async function refresh(withAsst) {
   await loadScreen();
   if (withAsst || S.ui.asst) await loadAssistant();
   render();
+  // a goal that stopped asks by itself what to do: the first time, then once a week; one goal a day
+  const ask = S.status.notices && S.status.notices.ask;
+  if (ask && S.ui.askDay !== todayStr() && !S.ui.modal && !S.ui.diffOpen && !S.ui.asst && !S.ui.lvQueue.length) { S.ui.askDay = todayStr(); await api("POST", "/api/notices/asked", { key: ask.key }); await openDecision(ask); }
+}
+
+// a change: sends it, loads the page again and shows the XP that moved. undo: a function that takes it back
+async function change(el, fn, msg, undo) {
+  const before = S.status, from = el && el.isConnected ? ghostOf(el) : el;
+  const r = await guard(async () => { const x = await fn(); return x === undefined || x === null ? {} : x; });
+  if (!r) { await guard(refresh); return null; }
+  await guard(async () => {
+    S.road = null;
+    await loadScreen();
+    const after = await api("GET", "/api/status"), down = after.tot < before.tot;
+    S.ui.toast = ""; S.ui.undo = null;
+    earn(from, before, after);
+    const text = typeof msg === "function" ? msg(r) : msg;
+    if (text) toast(down && !/XP/.test(text) ? `${text} · −${fmtN(before.tot - after.tot)} XP` : text, undo);
+  });
+  return r;
+}
+// the same from a modal, which closes when the change is done and stays open with the reason when it is refused
+async function closeThen(el, fn, msg, undo) {
+  const md = S.ui.modal, from = ghostOf(el);
+  el.disabled = true;
+  let r;
+  try { r = await fn(); } catch (e) { if (S.ui.modal === md) { md.err = e.message; patchModal(); } return; }
+  S.ui.modal = null;
+  await change(from, async () => r || {}, msg, undo);
 }
 
 async function go(screen) {
@@ -280,10 +315,13 @@ function render() {
   const act = document.activeElement, actId = act && act.id, sel = act && act.selectionStart != null ? [act.selectionStart, act.selectionEnd] : null;
   if (!ls.getItem("sys-token")) { app.innerHTML = loginView(); return; }
   if (!S.status) { app.innerHTML = `<div class="login win"><span class="hud boxt">[ System ]</span><span class="muted"><span class="spin"></span>Loading…</span></div>`; return; }
+  const dx = app.querySelector(".modal"); keep.modal = dx ? dx.scrollTop : 0;
   app.innerHTML = header() + `<div class="bodyrow"><main class="mainc ${S.ui.layout === "card" && S.ui.pgOpen && S.status.season ? "cardpad" : ""}">${screen()}</main>${panel()}</div>` + assistant() + overlays();
   lvlRender();
   const m2 = app.querySelector("main.mainc"); if (m2) m2.scrollTop = keep.main;
   const d2 = app.querySelector(".dbody"); if (d2) d2.scrollTop = keep.dbody == null || keep.dAtEnd ? d2.scrollHeight : keep.dbody;
+  const d3 = app.querySelector(".modal"); if (d3) d3.scrollTop = keep.modal;
+  pertAfter();
   if (actId) { const el = document.getElementById(actId); if (el) { el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch { /* */ } } }
   const auto = app.querySelector("[data-autofocus]"); if (auto && !actId) auto.focus();
 }
@@ -297,10 +335,11 @@ function loginView() {
 }
 
 function header() {
-  const cur = (k) => (S.screen === k ? 'aria-current="page"' : "");
+  const cur = (k) => (S.screen === k || (S.screen === "goal" && k === "goals") ? 'aria-current="page"' : ""), n = (S.status.notices || {}).count || 0;
   return `<header class="top">
     <nav aria-label="Navigation" class="navlinks">${NAV.map(([k, l]) => `<button type="button" class="navb hud" data-a="go" data-k="${k}" ${cur(k)}>${l}</button>`).join("")}</nav>
     <div class="grow"></div>
+    <button type="button" class="iconbtn bell" data-a="notif" aria-label="Notifications${n ? `, ${n}` : ""}" title="Notifications" ${cur("notif")}>${BELL}${n ? `<span class="cnt">${n}</span>` : ""}</button>
     <button type="button" class="iconbtn gear" data-a="go" data-k="set" aria-label="Settings" title="Settings" ${cur("set")}>${GEAR}</button>
     <button type="button" class="burger" data-a="menu" aria-label="Menu" aria-expanded="${S.ui.menu}">${BURGER}</button>
     ${S.ui.menu ? `<div class="mmenu win" role="menu">${NAV.concat([["set", "Settings"]]).map(([k, l]) => `<button type="button" role="menuitem" class="hud" data-a="go" data-k="${k}" ${cur(k)}>${l}</button>`).join("")}</div>` : ""}
@@ -310,35 +349,76 @@ function header() {
 function screen() {
   if (!S.status.season && S.screen !== "set") return `<div class="page narrow"><h1 class="title hud glow">Quest info</h1>
     <section class="win set"><span class="st hud">No goals yet</span><div><button class="btn primary hud" data-a="go" data-k="set">Import the goals note</button></div></section></div>`;
-  return ({ today: todayView, week: weekView, road: roadView, goals: goalsView, status: statusView, set: settingsView }[S.screen] || todayView)();
+  return ({ today: todayView, week: weekView, road: roadView, goals: goalsView, goal: goalPage, notif: notifView, status: statusView, set: settingsView }[S.screen] || todayView)();
 }
 
 // ------------------------------------------------------------------ Today
+const hoursOf = (t) => { const v = parseFloat(String(S.ui.worked[t.id] ?? "").replace(",", ".")); return v > 0 ? v : t.planned || 0; };
+// the XP a row would give with what is typed now
+function rowXp(t) {
+  if (t.done) return t.xp;
+  if (t.rate != null) return Math.round(hoursOf(t) * t.rate);
+  if (t.kind !== "value") return t.xp;
+  const v = parseValue(S.ui.vals[t.goal_id] ?? "", t.fmt);
+  if (!Number.isFinite(v) || t.start == null || t.target == null || t.target === t.start) return 0;
+  const f = (x) => Math.max(0, Math.min(1, (x - t.start) / (t.target - t.start)));
+  return Math.round(t.max * (f(v) - f(t.current == null ? t.start : t.current)));
+}
+const xpText = (n) => (n ? `${n > 0 ? "+" : "−"}${fmtN(Math.abs(n))} XP` : "");
+
 function taskRow(t) {
-  const xp = t.xp > 0 ? `+${fmtN(t.xp)} XP` : "—";
-  const meta = [t.late ? `<span class="late">${dLabel(t.day)}</span>` : "", esc(t.goal || ""), t.minutes ? `${t.minutes} min` : ""].filter(Boolean).join(" · ");
-  const canDel = !t.done && t.source === "adhoc";
-  return `<label class="task ${t.done ? "done" : ""}">
-    <input type="checkbox" data-c="task" data-id="${t.id}" ${t.done ? "checked" : ""} aria-label="${esc(t.text)}">
-    <span class="tx"><span class="t1">${esc(t.text)}</span><span class="t2">${meta || "&nbsp;"}</span></span>
-    ${t.stats ? `<span class="tag hud hide-sm">${esc(t.stats)}</span>` : ""}
-    <span class="xp hud">${xp}</span>
-    ${canDel ? `<button type="button" class="del" data-a="deltask" data-id="${t.id}" aria-label="Delete">×</button>` : ""}
-  </label>`;
+  const K = t.kind, gid = esc(t.goal_id || ""), done = t.done, miss = K === "challenge" && !done && t.missed.length, x = rowXp(t);
+  const box = (c, extra = "") => `<input type="checkbox" data-c="${c}" data-id="${t.id ?? gid}" ${extra} ${done ? "checked" : ""} aria-label="${esc(t.text)}">`;
+  const hours = t.rate != null, typed = parseValue(S.ui.vals[t.goal_id] ?? "", t.fmt);
+  let chk = box("task"), meta = "", mid = "";
+  if (K === "challenge") {
+    chk = box("tickrow", `data-p="${t.period}"`);
+    meta = miss ? `Streak ${t.streak} / ${t.count}` : `${t.unit[0].toUpperCase() + t.unit.slice(1)} ${done ? t.streak : t.streak + 1} / ${t.count}`;
+    mid = miss ? badge(missedLabel(t), "red") + `<button type="button" class="btn l primary hud" data-a="decide" data-id="${gid}" data-k="missed">Decide</button>` : badge("Challenge", "gold");
+  } else if (K === "value") {
+    const m = { fmt: t.fmt, unit: t.unit };
+    chk = box("value", done || Number.isFinite(typed) ? "" : "disabled");
+    meta = done ? fmtVal(t.value, m) : `Due ${t.due === todayStr() ? "today" : ddmm(t.due)}${t.last ? ` · last ${fmtVal(t.last.value, m)}, ${ddmm(t.last.day)}` : ""}`;
+    mid = (t.late ? badge("Late", "red") : "") + badge("Check-in") + (done ? "" : `<label class="unit"><input id="val-${gid}" class="field l num" inputmode="decimal" autocomplete="off" data-i="val" data-id="${gid}" aria-label="Current value" placeholder="${t.fmt === "time" ? "mm:ss" : ""}" value="${esc(S.ui.vals[t.goal_id] ?? "")}">${t.fmt === "eur" ? "€" : esc(t.unit)}</label>`);
+  } else if (K === "step") {
+    chk = box("step", `data-i="${t.index}"`);
+    meta = [t.goal ? esc(t.goal) : "", t.due ? `due ${ddmm(t.due)}` : ""].filter(Boolean).join(" · ");
+    mid = t.late && !done ? badge("Late", "red") : "";
+  } else if (hours) {
+    meta = [K === "todo" ? esc(t.goal) : "", done ? `${num1(t.hours)} h` : `${num1(t.left)} h left`].filter(Boolean).join(" · ");
+    mid = done ? "" : `<label class="unit"><input id="wh-${t.id}" class="field l num" inputmode="decimal" autocomplete="off" data-i="worked" data-id="${t.id}" aria-label="Hours worked" placeholder="${num1(t.planned || 0)}" value="${esc(S.ui.worked[t.id] ?? "")}">h</label>`;
+  } else {
+    meta = `Todo${t.late && !done ? ` · ${dLabel(t.day)}` : ""}`;
+    mid = done ? "" : `<button type="button" class="btn l primary hud" data-a="elab" data-id="${t.id}">Elabora</button>`;
+  }
+  const name = t.goal_id ? `<button type="button" class="t1 glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span class="t1">${esc(t.text)}</span>`;
+  const plain = K === "todo" && !hours;
+  return `<div class="task ${done ? "done" : ""}">${chk}<span class="tx">${name}<span class="t2">${meta}</span></span>${mid}
+    ${t.stats && !plain ? badge(t.stats, "ice") : ""}${plain ? "" : `<span class="xp hud ${x < 0 ? "neg" : ""}">${xpText(x)}</span>`}
+    ${K === "todo" && !done ? `<button type="button" class="del" data-a="deltask" data-id="${t.id}" aria-label="Delete">×</button>` : ""}</div>`;
+}
+
+const rowOf = (id) => S.today && S.today.tasks.find((t) => String(t.id ?? t.goal_id) === String(id));
+// typing hours or a value: only the XP of that row changes
+function rowInput(el) {
+  const t = rowOf(el.dataset.id); if (!t) return;
+  (el.dataset.i === "val" ? S.ui.vals : S.ui.worked)[el.dataset.id] = el.value;
+  const row = el.closest(".task"), xp = row.querySelector(".xp"), x = rowXp(t);
+  if (xp) { xp.textContent = xpText(x); xp.classList.toggle("neg", x < 0); }
+  if (t.kind === "value") row.querySelector("input[type=checkbox]").disabled = !Number.isFinite(parseValue(el.value, t.fmt));
 }
 
 function todayView() {
   const T = S.today;
   if (!T) return loading();
-  const d = pday(T.date);
-  const tasks = T.tasks, done = tasks.filter((t) => t.done && !t.late).length, all = tasks.filter((t) => !t.late).length;
+  const d = pday(T.date), tasks = T.tasks, open = tasks.filter((t) => !t.done), closed = tasks.filter((t) => t.done), up = S.ui.doneOpen;
   return `<div class="page narrow">
-    <div><div class="kicker hud">${DFULL[(d.getDay() + 6) % 7]}, ${MS[d.getMonth()]} ${d.getDate()} · ${done} of ${all} done</div>
+    <div><div class="kicker hud">${DFULL[(d.getDay() + 6) % 7]}, ${MF[d.getMonth()]} ${d.getDate()} · ${closed.length} of ${tasks.length} done</div>
       <h1 class="title hud glow">Quest info</h1></div>
-    <section class="win tasks">${tasks.length ? tasks.map(taskRow).join("") : `<div class="empty">No quests today.</div>`}</section>
-    <form class="win add" data-f="todo"><span class="hud" style="color:var(--accent2);font-size:18px">&gt;</span>
-      <input id="qa" name="text" aria-label="Add a todo" placeholder="Add a todo" autocomplete="off" value="${esc(S.ui.qa)}">
-      <button class="btn primary hud">Add</button></form>
+    <section class="win tasks">${T.halted.map((h) => decRow(h, PAUSE)).join("")}${open.length ? open.map(taskRow).join("") : T.halted.length ? "" : `<div class="empty">${tasks.length ? "All quests done." : "No quests today."}</div>`}</section>
+    <form class="win add" data-f="todo"><input id="qa" name="text" class="field l" aria-label="Add a todo" placeholder="Add a todo" autocomplete="off" value="${esc(S.ui.qa)}">
+      <button class="btn l primary hud">Add</button></form>
+    ${closed.length ? `<section class="win tasks"><button type="button" class="hud foldb" data-a="fold" aria-expanded="${up}"><span>Completed ${closed.length}</span><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${up ? 'style="transform:rotate(180deg)"' : ""}><path d="M6 9l6 6 6-6"/></svg></button>${up ? closed.map(taskRow).join("") : ""}</section>` : ""}
   </div>`;
 }
 const loading = () => `<div class="page"><span class="muted"><span class="spin"></span>Loading…</span></div>`;
@@ -353,11 +433,11 @@ function weekView() {
   const nDone = W.days.reduce((a, d) => a + d.tasks.filter((t) => t.done).length, 0);
   const today = todayStr();
   const days = W.days.map((d) => `<div class="win day ${d.date === today ? "today" : ""}"><span class="dn hud">${dLabel(d.date)}</span>
-    ${d.tasks.map((t) => `<label class="wtask ${t.done ? "done" : ""}"><span class="r1"><input type="checkbox" data-c="task" data-id="${t.id}" ${t.done ? "checked" : ""}><span>${esc(t.text)}</span></span>
-      ${t.goal || t.xp > 0 ? `<span class="r2"><span>${esc(t.goal || "")}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</label>`).join("")}</div>`).join("");
+    ${d.tasks.map((t) => `<div class="wtask ${t.done ? "done" : ""}"><span class="r1">${t.id ? `<input type="checkbox" data-c="task" data-id="${t.id}" ${t.done ? "checked" : ""} aria-label="${esc(t.text)}">` : ""}${t.goal_id ? `<button type="button" class="glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button>` : `<span>${esc(t.text)}</span>`}</span>
+      ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours ? num1(t.hours) + " h" : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`).join("")}</div>`).join("");
   const miles = S.ui.milesOpen
     ? `<section class="miles" aria-label="Weekly milestones"><div class="hd"><span class="hud">Milestones</span><button type="button" class="x" data-a="miles" aria-label="Collapse milestones">›</button></div>
-      ${W.milestones.length ? W.milestones.map((m) => `<label class="mile ${m.done ? "done" : ""}"><input type="checkbox" data-c="mile" data-id="${m.id}" ${m.done ? "checked" : ""}><span><span class="a">${esc(m.text)}</span><span class="b">${esc(m.goal)}</span></span></label>`).join("") : `<div class="empty" style="color:var(--gold3)">—</div>`}</section>`
+      ${W.milestones.length ? W.milestones.map((m) => `<div class="mile ${m.done ? "done" : ""}">${m.check != null ? `<input type="checkbox" data-c="step" data-id="${esc(m.goal_id)}" data-i="${m.check}" ${m.done ? "checked" : ""} aria-label="${esc(m.text)}">` : `<i class="mk2" aria-hidden="true">${m.done ? "✓" : ""}</i>`}<span><span class="a">${esc(m.text)}</span><button type="button" class="b glink" data-a="goal" data-id="${esc(m.goal_id)}">${esc(m.goal)}</button></span></div>`).join("") : `<div class="empty" style="color:var(--gold3)">—</div>`}</section>`
     : `<button type="button" class="milesrail hud" data-a="miles" aria-label="Open milestones"><span class="ar">‹ </span>Milestones</button>`;
   return `<div class="page">
     <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div class="grow"><div class="kicker hud">${MF[start.getMonth()]} · week ${wom} · ${nDone} tasks done</div>
@@ -379,6 +459,9 @@ function roadView() {
   const R = S.road;
   if (!R) return loading();
   if (!R.months.length) return `<div class="page"><div class="empty">No season.</div></div>`;
+  const seg = `<div class="seg l" role="group" aria-label="View">${[["gantt", "Gantt"], ["pert", "Pert"]].map(([k, l]) => `<button type="button" class="hud ${S.ui.rview === k ? "on" : ""}" aria-pressed="${S.ui.rview === k}" data-a="rview" data-k="${k}">${l}</button>`).join("")}</div>`;
+  const head = `<div class="ghead"><div class="grow">${R.difficulty ? `<div class="kicker hud">${MODES[R.difficulty].name}</div>` : ""}<h1 class="title hud">Season roadmap</h1></div>${seg}</div>`;
+  if (S.ui.rview === "pert") return `<div class="page wide">${head}${pertView(R)}</div>`;
   const rg = roadRange();
   const curM = todayStr().slice(0, 7);
   if (!S.ui.months) { const i = Math.max(0, R.months.indexOf(curM)); S.ui.months = [i]; S.ui.mAnchor = i; }
@@ -390,99 +473,73 @@ function roadView() {
   const rows = R.rows.map((r) => {
     const sel = gsel.includes(r.id);
     const left = Math.max(0, posPct(rg, r.start)), right = Math.min(100, posPct(rg, iso(addDays(pday(r.end), 1))));
-    const cls = ["bar", r.priority === "P1" ? "p1" : "", r.done ? "done" : "", sel ? "sel" : "", gsel.length && !sel ? "dim" : ""].join(" ");
-    const steps = (R.steps || {})[r.id] || [];
-    const lane = steps.map((st) => {
-      const a = Math.max(0, posPct(rg, st.start)), b = Math.min(100, posPct(rg, iso(addDays(pday(st.end), 1))));
-      const tip = `<b>${esc(st.text)}</b><br>${st.hours} h · ${ddmm(st.start)} → ${ddmm(st.end)}${st.due ? ` · due ${ddmm(st.due)}` : ""}<br><span class="muted">${st.source === "note" ? "From the note" : "Step proposed by the AI"}</span>`;
-      const late = st.due && st.end > st.due;
-      return `<span class="sb ${st.source === "note" ? "note" : "ai"} ${gsel.length && !sel ? "dim" : ""}" style="left:${a}%;width:calc(${Math.max(0.4, b - a)}% - 2px)" data-tip="${esc(tip)}"></span>`
-        + (st.due ? `<span class="due ${late ? "late" : ""}" style="left:${posPct(rg, st.due)}%" data-tip="${esc(tip)}"></span>` : "");
-    }).join("");
-    return `<div class="grow-row"><span class="gname" title="${esc(r.name)}"><b class="hud">${r.priority}</b>${esc(r.name)}</span>
-      <div class="track ${steps.length ? "lane" : ""}">${mlines}${nowL >= 0 && nowL <= 100 ? `<span class="now" style="left:${nowL}%"></span>` : ""}${lane}
-        <div class="${cls}" data-bar="${esc(r.id)}" data-s="${r.start}" data-e="${r.end}" style="left:${left}%;width:${Math.max(0.8, right - left)}%" title="${esc(r.name)} · ${ddmm(r.start)} → ${ddmm(r.end)}">
-          <span class="h l" data-h="l"></span>${Math.round(100 * r.pct)}%<span class="h r" data-h="r"></span></div></div></div>`;
+    const cls = ["bar", sel ? "sel" : "", gsel.length && !sel ? "dim" : ""].join(" ");
+    const lane = r.steps.map((st) => `<span class="due ${st.done ? "ok" : ""} ${gsel.length && !sel ? "dim" : ""}" style="left:${Math.max(0, Math.min(100, posPct(rg, st.due)))}%" data-tip="${esc(`<b>${esc(st.text)}</b><br>${ddmm(st.due)}`)}"></span>`).join("");
+    const move = r.type === "planned" || r.type === "challenge";
+    return `<div class="grow-row"><button type="button" class="gname glink" data-a="goal" data-id="${esc(r.id)}" title="${esc(r.name)}"><b class="hud">${r.priority}</b>${esc(r.name)}</button>
+      <div class="track ${lane ? "lane" : ""}">${mlines}${nowL >= 0 && nowL <= 100 ? `<span class="now" style="left:${nowL}%"></span>` : ""}${lane}
+        <div class="${cls}" data-bar="${esc(r.id)}" data-mv="${move && !r.done ? 1 : ""}" data-s="${r.start}" data-e="${r.end}" style="left:${left}%;width:${Math.max(0.8, right - left)}%" title="${esc(r.name)} · ${ddmm(r.start)} → ${ddmm(r.end)}">
+          <span class="fill" style="width:${(r.done ? 100 : 100 * r.pct).toFixed(1)}%"></span><span class="pc ${r.done || r.pct >= 0.12 ? "" : "lo"}">${r.done ? 100 : Math.round(100 * r.pct)}%</span></div></div></div>`;
   }).join("");
-  const plus = `<div class="plus"><button type="button" class="btn small hud" data-a="plus" aria-expanded="${S.ui.plus}" ${R.undated.length ? "" : "disabled"}>+ Goal</button>
-    ${S.ui.plus ? `<div class="plusmenu win" role="menu">${R.undated.map((u) => `<button type="button" role="menuitem" data-a="place" data-id="${esc(u.id)}"><b class="hud" style="color:var(--accent2)">${u.priority}</b> ${esc(u.name)}</button>`).join("")}</div>` : ""}</div>`;
-  // the plan below: milestones of the selected months, filtered by the selected goals
+  // the plan below: what each goal reaches in the selected months, filtered by the selected goals
   const vis = (m) => !gsel.length || gsel.includes(m.goal_id);
-  const gname = Object.fromEntries(R.rows.concat(R.undated).map((r) => [r.id, r.name]));
-  // the plan's hours: on the milestones of the goal, or a line of their own where the goal has none
-  const withHours = (items, hours) => {
-    const seen = new Set();
-    const out = items.map((m) => { const first = !seen.has(m.goal_id); seen.add(m.goal_id); return { ...m, h: first ? hours[m.goal_id] : null }; });
-    Object.entries(hours).sort((a, b) => b[1] - a[1]).forEach(([gid, h]) => {
-      if (vis({ goal_id: gid }) && !items.some((m) => m.goal_id === gid)) out.push({ goal_id: gid, goal: gname[gid] || gid, text: "", h, hoursOnly: true });
-    });
-    return out;
-  };
   let cards = [];
   if (S.ui.view === "week") {
     msel.forEach((mi) => {
       const mo = R.months[mi];
       (R.weeks[mo] || []).forEach((w, k) => {
-        const items = withHours(R.milestones.filter((m) => m.week === w && vis(m)), (R.hours || {})[w] || {});
-        const tot = Object.values((R.hours || {})[w] || {}).reduce((a, b) => a + b, 0);
+        const items = R.milestones.filter((m) => m.week === w && vis(m)).map((m) => ({ ...m, h: m.check == null && ((R.hours || {})[w] || {})[m.goal_id] }));
+        const tot = Object.entries((R.hours || {})[w] || {}).reduce((a, [gid, h]) => a + (vis({ goal_id: gid }) ? h : 0), 0);
         cards.push({ title: `Week ${k + 1}`, sub: `${MS[+mo.slice(5, 7) - 1]} ${pday(w).getDate()}${tot ? ` · ${Math.round(tot)} h` : ""}`, items });
       });
     });
   } else {
     cards = msel.map((mi) => {
       const mo = R.months[mi];
-      const ms = R.milestones.filter((m) => m.month === mo && vis(m));
-      const goalsWithMonth = new Set(ms.filter((m) => !m.week).map((m) => m.goal_id));
-      const hours = (R.month_hours || {})[mo] || {};
-      const items = withHours(ms.filter((m) => !m.week || !goalsWithMonth.has(m.goal_id)), hours);
-      const tot = Object.values(hours).reduce((a, b) => a + b, 0);
+      // in a month only the last point of each goal, and every dated step
+      const ms = R.milestones.filter((m) => m.month === mo && vis(m)), hours = (R.month_hours || {})[mo] || {}, last = {};
+      ms.forEach((m) => { if (m.check == null) last[m.goal_id] = m.id; });
+      const items = ms.filter((m) => m.check != null || last[m.goal_id] === m.id).map((m) => ({ ...m, h: m.check == null && hours[m.goal_id] }));
+      const tot = Object.entries(hours).reduce((a, [gid, h]) => a + (vis({ goal_id: gid }) ? h : 0), 0);
       return { title: `${MF[+mo.slice(5, 7) - 1]} ${mo.slice(0, 4)}`, sub: tot ? `${Math.round(tot)} h` : "", items };
     });
   }
-  const warns = (R.warnings || []).filter((w) => vis(w));
   const title = msel.length === 1 ? `${MF[+R.months[msel[0]].slice(5, 7) - 1]} ${R.months[msel[0]].slice(0, 4)}`
     : `${MS[+R.months[msel[0]].slice(5, 7) - 1]} – ${MF[+R.months[msel[msel.length - 1]].slice(5, 7) - 1]} ${R.months[msel[msel.length - 1]].slice(0, 4)}`;
-  const names = Object.fromEntries(R.rows.concat(R.undated).map((r) => [r.id, r.name]));
-  return `<div class="page">
-    <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div class="grow">${R.plan_approved || R.difficulty ? `<div class="kicker hud">${R.difficulty ? `${MODES[R.difficulty].name} · ` : ""}${R.plan_approved ? `plan approved on ${ddmm(R.plan_approved)}` : "no season plan yet"}</div>` : ""}
-      <h1 class="title hud">Season roadmap</h1></div>${plus}</div>
+  const names = Object.fromEntries(R.rows.map((r) => [r.id, r.name]));
+  return `<div class="page wide">${head}
     <section class="win gantt">
       <div class="grow-row head"><span class="hud kicker">Goal</span><div class="months" style="${cols}">${R.months.map((m, i) => `<button type="button" class="mbtn hud ${msel.includes(i) ? "on" : ""}" data-a="month" data-i="${i}">${MS[+m.slice(5, 7) - 1]}</button>`).join("")}</div></div>
       ${rows || `<div class="empty">—</div>`}
     </section>
-    ${warns.length ? `<section class="warns">${warns.map((w) => `<div><b>${esc(gname[w.goal_id] || w.goal_id)}</b> · ${esc(w.text)}</div>`).join("")}</section>` : ""}
     <section id="plan" style="display:flex;flex-direction:column;gap:12px">
       <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 class="sub hud">${title}</h2>
         <span style="font-size:12px;color:var(--muted2)">${gsel.length ? "only: " + gsel.map((id) => esc(names[id] || id)).join(", ") : "all goals"}</span>
         <div class="grow"></div>
         <div class="seg" role="group" aria-label="View">${[["week", "Week"], ["month", "Month"]].map(([k, l]) => `<button type="button" class="hud ${S.ui.view === k ? "on" : ""}" data-a="view" data-k="${k}">${l}</button>`).join("")}</div></div>
       <div class="cards">${cards.map((c) => `<div class="win card"><div class="ch"><b class="hud">${esc(c.title)}</b><span class="kicker">${esc(c.sub)}</span></div>
-        ${c.items.length ? c.items.map((it) => it.hoursOnly
-          ? `<div class="mi hrs"><small>${esc(it.goal)} · ${it.h} h</small></div>`
-          : `<div class="mi ${it.done ? "done" : ""}"><span>${esc(it.text)}</span><br><small>${esc(it.goal)}${it.h ? ` · ${it.h} h` : ""}</small></div>`).join("") : `<div class="empty">—</div>`}</div>`).join("")}</div>
+        ${c.items.length ? c.items.map((it) => `<div class="mi ${it.done ? "done" : ""}"><span>${esc(it.text)}</span><br><small><button type="button" class="glink" data-a="goal" data-id="${esc(it.goal_id)}">${esc(it.goal)}</button>${it.h ? ` · ${num1(it.h)} h` : ""}</small></div>`).join("") : `<div class="empty">—</div>`}</div>`).join("")}</div>
     </section></div>`;
 }
 
-// gantt bars: drag to move, drag an edge to resize, click to filter
+// gantt bars: drag to change when the goal starts, click to filter
 let drag = null;
 function barDown(e) {
   const bar = e.target.closest("[data-bar]");
   if (!bar || e.button > 0) return;
   const track = bar.parentElement, rg = roadRange();
-  drag = { bar, id: bar.dataset.bar, mode: e.target.dataset.h || "move", x0: e.clientX, w: track.getBoundingClientRect().width, rg,
+  drag = { bar, id: bar.dataset.bar, can: !!bar.dataset.mv, x0: e.clientX, w: track.getBoundingClientRect().width, rg,
     s: bar.dataset.s, e: bar.dataset.e, moved: false, ev: e };
   bar.setPointerCapture(e.pointerId);
 }
 function barMove(e) {
-  if (!drag) return;
+  if (!drag || !drag.can) return;
   const dx = e.clientX - drag.x0;
   if (Math.abs(dx) > 4) drag.moved = true;
   if (!drag.moved) return;
   const dd = Math.round(dx / drag.w * drag.rg.days);
   let s = pday(drag.s), en = pday(drag.e);
-  if (drag.mode === "move") { s = addDays(s, dd); en = addDays(en, dd); }
-  else if (drag.mode === "l") { s = addDays(s, dd); if (s > en) s = en; }
-  else { en = addDays(en, dd); if (en < s) en = s; }
+  s = addDays(s, dd); en = addDays(en, dd);
   drag.ns = iso(s); drag.ne = iso(en);
   const left = posPct(drag.rg, drag.ns), right = posPct(drag.rg, iso(addDays(en, 1)));
   drag.bar.style.left = left + "%"; drag.bar.style.width = Math.max(0.8, right - left) + "%";
@@ -491,9 +548,10 @@ function barMove(e) {
 }
 async function barUp(e) {
   if (!drag) return;
-  const d = drag; drag = null;
+  const d = drag; drag = null; barUp.at = Date.now();
   if (!d.moved) return barClick(d.id, e);
-  await guard(async () => { await api("PATCH", `/api/goals/${encodeURIComponent(d.id)}/span`, { start: d.ns, end: d.ne }); S.road = await api("GET", "/api/roadmap"); render(); });
+  const row = S.road.rows.find((x) => x.id === d.id), day = d.ns > todayStr() ? d.ns : todayStr();
+  await change(null, () => api("PATCH", gurl(d.id), { not_before: day }), `${row.name} starts from ${ddmm(day)}`, undoGoal(d.id));
 }
 function barClick(id, e) {
   const R = S.road, order = R.rows.map((r) => r.id), gsel = S.ui.gsel, sel = gsel.includes(id);
@@ -513,41 +571,6 @@ function barClick(id, e) {
   if (n.length) setTimeout(() => { const el = document.getElementById("plan"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }, 30);
 }
 
-// ------------------------------------------------------------------ Goals
-function goalsView() {
-  const G = S.goals;
-  if (!G) return loading();
-  const cats = ["All"].concat(G.categories);
-  let gl = G.goals.filter((g) => (S.ui.cat === "All" || g.category === S.ui.cat) && (S.ui.pri === "All" || g.priority === S.ui.pri));
-  gl = gl.slice().sort((a, b) => S.ui.sort === "xp" ? b.max - a.max : S.ui.sort === "pct" ? b.xp / b.max - a.xp / a.max : a.priority.localeCompare(b.priority) || b.max - a.max);
-  const CP = ["", "low complexity", "medium complexity", "high complexity"];
-  const card = (g) => {
-    const how = g.kind === "m" ? "metric: " + g.metric_text : g.kind === "m0" ? "metric: " + g.metric_text : "tasks, AI estimate";
-    const reached = g.kind === "m" && !g.done && g.max && g.xp >= g.max - 1;
-    return `<article class="win goal ${g.done ? "done" : ""}">
-      <div class="gh"><span class="pri hud ${g.priority}">${g.priority}</span><span class="tag hud" style="font-size:11px">${g.stats.length ? g.stats.join(" + ") : "level only"}</span>
-        <span style="font-size:11px;color:var(--muted)">${CP[g.complexity] || ""}</span><div class="grow"></div><span style="font-size:11px;color:var(--muted)">${esc(g.category)}</span></div>
-      <div class="gn">${esc(g.name)}</div>
-      <div class="gx"><span>${esc(how)}</span><b class="hud">${fmtN(g.xp)} / ${fmtN(g.max)} XP</b></div>
-      <div class="pbar"><div style="width:${Math.max(1.5, 100 * g.xp / g.max).toFixed(1)}%"></div></div>
-      ${g.tbd ? `<div class="tbd">Target not defined yet · ¼ value</div>` : ""}
-      ${reached ? `<div class="tbd">Target reached</div>` : ""}
-      <div class="ga">${g.kind !== "t" && !g.done ? `<button type="button" class="btn small" data-a="measure" data-id="${esc(g.id)}">Update</button>` : ""}
-        <button type="button" class="btn small" data-a="complete" data-id="${esc(g.id)}" data-done="${g.done ? 1 : 0}">${g.done ? "Reopen" : "Complete"}</button>
-        ${g.deadline ? `<span class="kicker" style="align-self:center">due ${ddmm(g.deadline)}</span>` : ""}</div>
-      <details class="full"><summary>Note</summary><p>${esc(g.text)}</p>${g.steps.length ? `<ul>${g.steps.map((s) => `<li>${esc(s.text)}</li>`).join("")}</ul>` : ""}</details>
-    </article>`;
-  };
-  return `<div class="page">
-    <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap">
-      <div>${G.next_deadline ? `<div class="kicker hud">Next deadline: ${ddmm(G.next_deadline.date)} · ${esc(G.next_deadline.name)}</div>` : ""}<h1 class="title hud">Season goals</h1></div>
-      <label style="font-size:12px;color:var(--muted2);display:flex;gap:8px;align-items:center">Sort by
-        <select class="field" data-c="sort" style="height:36px">${[["xp", "XP at stake"], ["pct", "Progress"], ["pri", "Priority"]].map(([k, l]) => `<option value="${k}" ${S.ui.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
-    <div class="chips">${cats.map((c) => `<button type="button" class="chip ${S.ui.cat === c ? "on" : ""}" data-a="cat" data-k="${esc(c)}">${esc(c)}</button>`).join("")}
-      <span style="width:14px"></span>${["All", "P1", "P2", "P3"].map((c) => `<button type="button" class="chip ${S.ui.pri === c ? "on" : ""}" data-a="pri" data-k="${c}">${c}</button>`).join("")}</div>
-    <div class="ggrid">${gl.map(card).join("") || `<div class="empty">—</div>`}</div></div>`;
-}
-
 // ------------------------------------------------------------------ Status
 function radar(M) {
   const CX = 220, CY = 205, RR = 140, NS = STATS.length;
@@ -556,16 +579,24 @@ function radar(M) {
   const poly = (fn) => STATS.map((s, i) => pt(i, fn(s)).map((v) => v.toFixed(1)).join(",")).join(" ");
   const frac = (s) => st[s].max ? Math.max(0.03, st[s].xp / st[s].max) : 0;
   const rings = [0.25, 0.5, 0.75, 1].map((f) => `<polygon points="${poly(() => RR * f)}" fill="none" stroke="rgba(79,195,255,0.22)" stroke-width="1"/>`).join("");
-  const axes = STATS.map((s, i) => { const e = pt(i, RR); return `<line x1="${CX}" y1="${CY}" x2="${e[0].toFixed(1)}" y2="${e[1].toFixed(1)}" stroke="rgba(79,195,255,0.3)"/>`; }).join("");
-  const dots = STATS.map((s, i) => { const q = pt(i, RR * frac(s)); return `<circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="4" fill="#fff" style="filter:drop-shadow(0 0 6px #4FC3FF)"/>`; }).join("");
-  const labels = STATS.map((s, i) => {
+  const p1 = (q) => q.map((v) => v.toFixed(1)).join(",");
+  const branches = STATS.map((s, i) => {
+    const e = pt(i, RR), q = pt(i, RR * frac(s)), hit = [-0.5, 0, 0.5].map((k) => p1(pt(i + k, RR * 1.35))).join(" ");
     const l = pt(i, RR + 24), anchor = l[0] > CX + 8 ? "start" : l[0] < CX - 8 ? "end" : "middle";
     const y = l[1] + (l[1] < CY - 20 ? -2 : l[1] > CY + 20 ? 14 : 5);
-    return `<text x="${l[0].toFixed(1)}" y="${y.toFixed(1)}" text-anchor="${anchor}" font-family="Rajdhani, sans-serif" font-weight="700" font-size="17" fill="#fff">${keyOf(s)} <tspan fill="#7FD4FF">${st[s].v}</tspan><tspan fill="#5E7299" font-size="13"> /${st[s].cap}</tspan></text>`;
+    const tip = `<b>${st[s].name}</b> ${st[s].v} / ${st[s].cap}<br>${st[s].max ? `${fmtN(st[s].xp)} / ${fmtN(st[s].max)} XP` : "No goals"}`;
+    return `<g class="branch" data-tip="${esc(tip)}"><polygon class="hit" points="${CX},${CY} ${hit}"/><line x1="${CX}" y1="${CY}" x2="${e[0].toFixed(1)}" y2="${e[1].toFixed(1)}"/><line class="val" x1="${CX}" y1="${CY}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}"/><circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="4"/><text x="${l[0].toFixed(1)}" y="${y.toFixed(1)}" text-anchor="${anchor}" font-family="Rajdhani, sans-serif" font-weight="700" font-size="17" fill="#fff">${keyOf(s)} <tspan fill="#7FD4FF">${st[s].v}</tspan><tspan fill="#5E7299" font-size="13"> /${st[s].cap}</tspan></text></g>`;
   }).join("");
-  return `<svg viewBox="0 0 440 400" width="100%" height="390" role="img" aria-label="Stats radar: ${STATS.map((s) => `${keyOf(s)} ${st[s].v} of ${st[s].cap}`).join(", ")}">
+  return `<svg class="radar" viewBox="0 0 440 400" width="100%" height="390" role="img" aria-label="Stats radar: ${STATS.map((s) => `${keyOf(s)} ${st[s].v} of ${st[s].cap}`).join(", ")}">
     <defs><radialGradient id="rg" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#BDF0FF" stop-opacity="0.55"/><stop offset="100%" stop-color="#1E6BFF" stop-opacity="0.25"/></radialGradient></defs>
-    ${rings}${axes}<polygon points="${poly((s) => RR * frac(s))}" fill="url(#rg)" stroke="#BDF0FF" stroke-width="2" style="filter:drop-shadow(0 0 8px rgba(79,195,255,0.9))"/>${dots}${labels}</svg>`;
+    ${rings}<polygon class="area" points="${poly((s) => RR * frac(s))}" fill="url(#rg)" stroke="#BDF0FF" stroke-width="2"/>${branches}</svg>`;
+}
+
+// XP still missing to a rank of the class, over the stats of the class
+function rankTip(c, i, M) {
+  const own = M.stats.filter((s) => c.stats.includes(s.id)), sum = (k) => own.reduce((a, s) => a + s[k], 0);
+  const left = Math.ceil(sum("max") * RANK_AT[i] / 100 - sum("xp"));
+  return `<b>${ROMAN[i]} · ${esc(c.ranks[i])}</b><br>${RANK_AT[i]}% of ${c.keys.join(" + ")}<br>${left > 0 ? `${fmtN(left)} XP to go` : "Reached"}`;
 }
 
 function statusView() {
@@ -581,7 +612,7 @@ function statusView() {
     const next = c.rank < 4 ? `Rank ${ROMAN[c.rank + 1]} · ${c.ranks[c.rank + 1]} at ${RANK_AT[c.rank + 1]}% · now ${(c.f * 100).toFixed(1)}%` : "Max rank";
     cls = `<section class="win box"><span class="boxt hud">[ Class ]</span><div class="clsname hud">${esc(c.name)}</div>
       <div style="font-size:13px;color:var(--muted2)">${why}</div>
-      <div class="rankbar"><div style="width:${Math.min(100, c.f * 100).toFixed(1)}%"></div>${[20, 45, 75].map((x) => `<i style="left:${x}%"></i>`).join("")}</div>
+      <div class="rankbar"><div style="width:${Math.min(100, c.f * 100).toFixed(1)}%"></div>${[1, 2, 3].map((i) => `<i style="left:${RANK_AT[i]}%" data-tip="${esc(rankTip(c, i, M))}"></i>`).join("")}</div>
       <div style="font-size:12px;color:var(--muted2)">${next}</div>
       <ol class="ranks">${c.ranks.map((r, i) => `<li class="${i === c.rank ? "cur" : i < c.rank ? "past" : ""}">${ROMAN[i]} · ${esc(r)}${i ? ` (from ${RANK_AT[i]}%)` : ""}</li>`).join("")}</ol></section>`;
   }
@@ -669,15 +700,14 @@ function pcard(p) {
     ${p.rows.map((r) => `<div class="arow"><span>${esc(r.what)}</span><span class="f">${esc(r.from)}</span><span class="muted">${r.from ? "→" : ""}</span><span class="t">${esc(r.to)}</span></div>`).join("")}
     ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
     ${p.status === "pending" ? `<div style="display:flex;gap:8px"><button type="button" class="btn small" data-a="prop" data-k="reject" data-id="${p.id}">Reject</button><button type="button" class="btn small primary hud" data-a="prop" data-k="approve" data-id="${p.id}">Approve</button></div>` : ""}
-    ${p.status === "approved" ? `<div><button type="button" class="btn small" data-a="prop" data-k="undo" data-id="${p.id}">Undo change</button></div>` : ""}
+    ${p.status === "approved" && p.can_undo ? `<div><button type="button" class="btn small" data-a="prop" data-k="undo" data-id="${p.id}">Undo change</button></div>` : ""}
   </div>`;
 }
 
 function assistant() {
   const pending = S.status.pending || 0;
   if (!S.ui.asst) {
-    const right = S.ui.layout === "side" && window.innerWidth > 900 && S.status.season ? (S.ui.pgOpen ? 326 : 82) : 26;
-    return `<button type="button" class="fab hud" data-a="asst" style="right:${right}px">${SPARKLE} Assistant${pending ? `<span class="badge">${pending}</span>` : ""}</button>`;
+    return `<button type="button" class="fab hud" data-a="asst">${SPARKLE} Assistant${pending ? `<span class="badge">${pending}</span>` : ""}</button>`;
   }
   const byId = Object.fromEntries(S.props.map((p) => [p.id, p]));
   let body = "";
@@ -690,9 +720,8 @@ function assistant() {
     }).join("") + (S.ui.sending ? `<div class="msg-a muted"><span class="spin"></span>…</div>` : "");
     if (!S.chat.length && !S.ui.sending) body = `<div class="empty">—</div>`;
   } else if (S.ui.atab === "prop") {
-    const jobs = (S.status.jobs || []).map((j) => `<div class="msg-t"><span class="spin"></span>${esc(j.kind.replace("plan_", "Planning the "))} · ${esc(j.detail || "")}</div>`).join("");
     const list = S.props.filter((p) => p.status === "pending");
-    body = jobs + (list.length ? list.map(pcard).join("") : jobs ? "" : `<div class="empty">Nothing here.</div>`);
+    body = list.length ? list.map(pcard).join("") : `<div class="empty">Nothing here.</div>`;
   } else {
     const list = S.props.filter((p) => p.status !== "pending");
     body = list.length ? list.map(pcard).join("") : `<div class="empty">Nothing here.</div>`;
@@ -701,7 +730,7 @@ function assistant() {
     <div class="dh"><span class="hud">[ Assistant ]</span>${S.ui.atab === "chat" && S.chat.length ? `<button type="button" class="btn small" data-a="chatclear">Clear</button>` : ""}<button type="button" class="pgx" data-a="asst" aria-label="Close">×</button></div>
     <div class="tabs" role="tablist">${[["chat", "Chat"], ["prop", `Proposals${pending ? ` (${pending})` : ""}`], ["log", "Log"]].map(([k, l]) => `<button type="button" role="tab" class="hud ${S.ui.atab === k ? "on" : ""}" data-a="atab" data-k="${k}">${l}</button>`).join("")}</div>
     <div class="dbody">${body}</div>
-    ${S.ui.atab === "chat" ? `<form class="dfoot" data-f="chat"><textarea id="draft" name="text" aria-label="Message" placeholder="Replan the week, the month, a goal…" rows="1">${esc(S.ui.draft)}</textarea><button class="btn primary hud" ${S.ui.sending ? "disabled" : ""}>Send</button></form>` : ""}
+    ${S.ui.atab === "chat" ? `<form class="dfoot" data-f="chat"><textarea id="draft" name="text" aria-label="Message" placeholder="Ask, or change a task or a goal…" rows="1">${esc(S.ui.draft)}</textarea><button class="btn primary hud" ${S.ui.sending ? "disabled" : ""}>Send</button></form>` : ""}
   </aside>`;
 }
 
@@ -713,17 +742,17 @@ function overlays() {
     if (md.kind === "measure") {
       out += `<div class="modal" data-a="mclose" data-self="1"><form class="win dialog ${md.gold ? "goldd" : ""}" role="dialog" aria-modal="true" aria-label="${esc(md.title)}" data-f="measure">
         <span class="dt hud">[ ${esc(md.title)} ]</span>
-        <input id="mval" class="big" name="value" value="${esc(S.ui.mval)}" aria-label="Value" inputmode="decimal" autocomplete="off" data-autofocus>
+        <label class="unit"><input id="mval" class="big grow" name="value" value="${esc(S.ui.mval)}" aria-label="Value" inputmode="decimal" autocomplete="off" data-autofocus>${esc(md.unit || "")}</label>
         ${md.err ? `<span class="err">${esc(md.err)}</span>` : ""}
         <div class="right"><button type="button" class="btn" data-a="mclose">Cancel</button><button class="btn ${md.gold ? "gold" : "primary"} hud">Save</button></div></form></div>`;
     } else if (md.kind === "confirm") {
       out += `<div class="modal" data-a="mclose" data-self="1"><div class="win dialog" role="dialog" aria-modal="true" aria-label="${esc(md.title)}">
         <span class="dt hud">[ ${esc(md.title)} ]</span><p>${esc(md.text)}</p>
-        <div class="right"><button type="button" class="btn" data-a="mclose">Cancel</button><button type="button" class="btn primary hud" data-a="mok">${esc(md.ok || "Confirm")}</button></div></div></div>`;
-    }
+        <div class="right"><button type="button" class="btn" data-a="mclose">Cancel</button><button type="button" class="btn ${md.danger ? "danger" : "primary"} hud" data-a="mok">${esc(md.ok || "Confirm")}</button></div></div></div>`;
+    } else if (GMODALS[md.kind]) out += `<div class="modal top" data-a="mclose" data-self="1"><div class="win dlg" role="dialog" aria-modal="true" aria-label="${esc(md.d ? md.d.name : "Goal")}">${GMODALS[md.kind](md)}</div></div>`;
   }
   if (S.ui.diffOpen) out += diffView();
-  if (S.ui.toast) out += `<div class="win toast" role="status">${esc(S.ui.toast)}</div>`;
+  if (S.ui.toast) out += `<div class="win toast" role="status">${esc(S.ui.toast)}${S.ui.undo ? `<button type="button" class="btn small hud" data-a="undo">Undo</button>` : ""}</div>`;
   return out;
 }
 
@@ -732,7 +761,7 @@ const monthYear = (s) => { const d = pday(s); return `${MS[d.getMonth()]} ${d.ge
 
 function diffView() {
   const D = S.diff, pick = S.ui.diffPick, cur = S.status.difficulty;
-  const by = (m) => !D ? `<span class="spin"></span>` : D.estimating || D.missing ? `<span class="spin"></span>` : m.p1_by ? monthYear(m.p1_by) : "—";
+  const by = (m) => !D ? `<span class="spin"></span>` : m.p1_by ? monthYear(m.p1_by) : "—";
   const byCls = (m) => D && m.p1_late ? "dc late" : "dc";
   const modes = D ? D.modes : Object.entries(MODES).map(([id, m]) => ({ id, name: m.name, rank: "", desc: "", tasks: m.tasks, n: 0, focus: "", rest: "" }));
   const cards = modes.map((m) => {
@@ -747,9 +776,7 @@ function diffView() {
         <span><span class="hud dl">P1 goals by</span><b class="hud ${byCls(m)}">${by(m)}</b></span></span></button>`;
   }).join("");
   const name = MODES[pick].name, busy = S.ui.diffBusy ? "disabled" : "";
-  const foot = !cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Start on ${name}</button>`
-    : pick === cur ? `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Replan on ${name}</button>`
-    : `<button type="button" class="btn hud dsw" data-a="dgo" data-plan="0" ${busy}>Switch to ${name}</button><button type="button" class="btn dgo ${pick} hud" data-a="dgo" data-plan="1" ${busy}>Switch and replan</button>`;
+  const foot = `<button type="button" class="btn dgo ${pick} hud" data-a="dgo" ${busy}>${!cur ? "Start on" : pick === cur ? "Keep" : "Switch to"} ${name}</button>`;
   return `<div class="diffo ${S.ui.diffFresh ? "fresh" : ""}" role="dialog" aria-modal="true" aria-label="Choose your difficulty"><div class="dwrap">
     <button type="button" class="dx" data-a="dclose" aria-label="Close">×</button>
     <div class="dhead"><span class="hud dk">[ System ]</span><h1 class="hud dt">Choose your difficulty</h1>
@@ -784,6 +811,13 @@ function ghostOf(el) {
 // ------------------------------------------------------------------ actions
 const A = {
   go: (el) => go(el.dataset.k),
+  notif: () => guard(async () => {
+    S.ui.fresh = new Set(S.status.notices.alerts.filter((a) => a.fresh).map((a) => a.key));
+    await go("notif");
+    await api("POST", "/api/notices/read"); await loadStatus(); render();
+  }),
+  fold: () => { S.ui.doneOpen = !S.ui.doneOpen; render(); },
+  undo: () => { const fn = S.ui.undo; S.ui.toast = ""; S.ui.undo = null; if (fn) guard(async () => { await fn(); S.road = null; await refresh(); }); },
   menu: () => { S.ui.menu = !S.ui.menu; render(); },
   pg: () => { S.ui.pgOpen = !S.ui.pgOpen; render(); },
   miles: () => { S.ui.milesOpen = !S.ui.milesOpen; render(); },
@@ -799,44 +833,13 @@ const A = {
     render();
   },
   view: (el) => { S.ui.view = el.dataset.k; render(); },
-  plus: () => { S.ui.plus = !S.ui.plus; render(); },
-  place: (el) => guard(async () => {
-    const R = S.road, u = R.undated.find((x) => x.id === el.dataset.id), g = (S.goals?.goals || []).find((x) => x.id === el.dataset.id);
-    const sel = R.months[(S.ui.months || [0])[0]];
-    let start = todayStr(); if (sel && sel + "-01" > start) start = sel + "-01";
-    const last = R.months[R.months.length - 1], seasonEnd = iso(new Date(+last.slice(0, 4), +last.slice(5, 7), 0));
-    let end = (g && g.deadline && g.deadline > start) ? g.deadline : iso(addDays(pday(start), 60));
-    if (end > seasonEnd) end = seasonEnd;
-    S.ui.plus = false;
-    await api("PATCH", `/api/goals/${encodeURIComponent(u.id)}/span`, { start, end });
-    S.road = await api("GET", "/api/roadmap"); render();
-  }),
-  cat: (el) => { S.ui.cat = el.dataset.k; render(); },
-  pri: (el) => { S.ui.pri = el.dataset.k; render(); },
   deltask: (el, e) => { e.preventDefault(); guard(async () => { await api("DELETE", `/api/tasks/${el.dataset.id}`); await refresh(); }); },
-  measure: (el) => {
-    const g = S.goals.goals.find((x) => x.id === el.dataset.id); if (!g) return;
-    const fmt = (g.metric || {}).fmt || "n";
-    S.ui.mval = showValue(g.current, fmt);
-    S.ui.modal = { kind: "measure", goal: g.id, fmt, title: g.name, gold: g.gold }; render();
-  },
   gold: () => {
     const gd = S.status.gold; if (!gd) return;
     S.ui.mval = gd.value == null ? "" : String(Math.round(gd.value));
-    S.ui.modal = { kind: "measure", goal: gd.goal_id, fmt: "eur", title: "Gold", gold: true }; render();
+    S.ui.modal = { kind: "measure", goal: gd.goal_id, fmt: "eur", unit: "€", title: "Gold", gold: true }; render();
   },
-  complete: (el) => {
-    const g = S.goals.goals.find((x) => x.id === el.dataset.id); if (!g) return;
-    const reopen = el.dataset.done === "1";
-    S.ui.modal = { kind: "confirm", title: reopen ? "Reopen" : "Complete", text: g.name, ok: reopen ? "Reopen" : "Complete", run: async (btn) => {
-      const before = S.status;
-      const r = await api("POST", `/api/goals/${encodeURIComponent(g.id)}/complete`, { completed: !reopen });
-      S.goals = await api("GET", "/api/goals");
-      earn(btn, before, r.status);
-    } };
-    render();
-  },
-  mclose: (el, e) => { if (el.dataset.self && e.target !== el) return; S.ui.modal = null; render(); },
+  mclose: (el, e) => { if (el.dataset.self && (e.target !== el || lastDown !== el)) return; S.ui.modal = null; render(); },
   mok: (el) => { const md = S.ui.modal, from = ghostOf(el); S.ui.modal = null; render(); guard(() => md.run(from)); },
   lvclose: () => lvClose(),
   asst: () => { S.ui.asst = !S.ui.asst; render(); if (S.ui.asst) guard(async () => { await loadAssistant(); render(); }); },
@@ -862,7 +865,9 @@ const A = {
     S.ui.impBusy = "Backing up and importing…"; render();
     try {
       const r = await api("POST", `/api/import/${S.ui.imp.id}/apply`, { confirm: true }); S.ui.imp = null; S.ui.impErr = "";
-      toast(r.plan_job && r.plan_job.job ? "Imported · the season plan is being prepared" : "Imported");
+      S.ui.fix = {};
+      toast(r.to_fix ? `Imported · ${plural(r.to_fix, "goal")} to fix` : "Imported");
+      if (r.to_fix) { S.ui.gtab = "fix"; S.screen = "goals"; }
       if (r.choose_difficulty) S.ui.diffSkip = false;
     }
     catch (e) { S.ui.impErr = e.message; }
@@ -871,13 +876,11 @@ const A = {
   dpick: (el) => { S.ui.diffPick = el.dataset.k; render(); },
   dclose: () => { S.ui.diffOpen = false; S.ui.diffSkip = true; render(); },
   diff: () => guard(openDiff),
-  dgo: (el) => guard(async () => {
+  dgo: () => guard(async () => {
+    const pick = S.ui.diffPick;
+    if (pick === S.status.difficulty) return A.dclose();
     S.ui.diffBusy = true; render();
-    try {
-      const r = await api("POST", "/api/difficulty", { mode: S.ui.diffPick, plan: el.dataset.plan === "1" });
-      S.ui.diffOpen = false;
-      toast(r.plan_job && r.plan_job.job ? `${MODES[S.ui.diffPick].name} · the season plan is being prepared` : r.plan_job && r.plan_job.error ? r.plan_job.error : `Difficulty: ${MODES[S.ui.diffPick].name}`);
-    } finally { S.ui.diffBusy = false; }
+    try { await api("POST", "/api/difficulty", { mode: pick }); S.ui.diffOpen = false; toast(`Difficulty: ${MODES[pick].name}`); } finally { S.ui.diffBusy = false; }
     S.road = null; await refresh();
   }),
   backup: () => guard(async () => { await api("POST", "/api/backups"); S.note = await api("GET", "/api/note"); render(); }),
@@ -893,6 +896,8 @@ const A = {
   logout: () => { ls.removeItem("sys-token"); S.status = null; render(); },
 };
 
+Object.assign(A, GA, PA);
+
 async function enablePush() {
   const reg = await navigator.serviceWorker.ready;
   if ((await Notification.requestPermission()) !== "granted") return toast("Notifications blocked");
@@ -903,10 +908,16 @@ async function enablePush() {
   toast(`Notifications on · ${r.devices} device(s)`);
 }
 
+// an empty spot of the roadmap: not a bar (its own click ends in barUp), nor the plan below
+const clearsRoad = (e) => S.screen === "road" && S.ui.rview === "gantt" && Date.now() - (barUp.at || 0) > 400 && e.target.closest("main.mainc") && !e.target.closest("#plan,[data-tip]");
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-bar]")) return;
   const el = e.target.closest("[data-a]");
-  if (!el) { if (S.ui.plus && !e.target.closest(".plus")) { S.ui.plus = false; render(); } return; }
+  if (!el) {
+    if (clearsRoad(e)) { S.ui.gsel = []; S.ui.months = null; render(); }
+    else if (e.target.closest("#pertbox") && !pert.moved && !e.target.closest(".pzoom") && (S.ui.pert.sel || S.ui.pert.cut)) { S.ui.pert.sel = ""; S.ui.pert.cut = null; render(); }
+    return;
+  }
   const fn = A[el.dataset.a];
   if (fn) fn(el, e);
 });
@@ -914,20 +925,36 @@ document.addEventListener("click", (e) => {
 document.addEventListener("change", (e) => {
   const el = e.target, c = el.dataset && el.dataset.c;
   if (!c) return;
+  const id = el.dataset.id, done = el.checked;
   if (c === "task") {
-    const before = S.status, done = el.checked;
-    guard(async () => {
-      const r = await api("POST", `/api/tasks/${el.dataset.id}/done`, { done });
-      await loadScreen();
-      if (done) earn(el, before, r.status); else { S.status = { ...S.status, ...r.status }; render(); }
-    });
-  } else if (c === "mile") {
-    guard(async () => { await api("POST", `/api/milestones/${el.dataset.id}/done`, { done: el.checked }); await loadScreen(); render(); });
-  } else if (c === "sort") { S.ui.sort = el.value; render(); }
+    const t = S.screen === "today" && rowOf(id), body = { done };
+    if (done && t && t.rate != null) body.hours = hoursOf(t);
+    delete S.ui.worked[id];
+    change(el, () => api("POST", `/api/tasks/${id}/done`, body), !done ? "" : (r) => (r.result ? `${r.result.goal}: ${num1(r.result.before)} h → ${num1(r.result.left)} h left` : "Completed"),
+      done && (() => api("POST", `/api/tasks/${id}/done`, { done: false })));
+  } else if (c === "tickrow") {
+    const p = el.dataset.p, send = (on) => api("POST", gurl(id, "/tick"), { period: p, done: on });
+    change(el, () => send(done), done ? "Completed" : "", done && (() => send(false)));
+  } else if (c === "step") {
+    const send = (on) => api("POST", gurl(id, "/check"), { index: +el.dataset.i, done: on });
+    change(el, () => send(done), done ? "Completed" : "", done && (() => send(false)));
+  } else if (c === "value") {
+    const t = rowOf(id), v = parseValue(S.ui.vals[id] ?? "", t.fmt), drop = () => api("DELETE", gurl(id, "/measure"));
+    delete S.ui.vals[id];
+    change(el, () => (done ? api("POST", gurl(id, "/measure"), { value: v }) : drop()), done ? `${t.text}: ${fmtVal(v, t)}` : "", done && drop);
+  } else if (c === "fixtype") { const g = S.ui.fix[id]; g.type = el.value; g.err = ""; render(); saveDraft(g); }
+  else if (c === "md") { const md = S.ui.modal; if (md.kind === "edit") md.v[el.dataset.k] = el.value; else md[el.dataset.k] = el.value; if (el.dataset.k === "src") render(); else patchModal(); if (md.kind === "edit") previewSoon(); }
   else if (c === "impok") { S.ui.impOk = el.checked; render(); }
 });
 
+document.addEventListener("focusout", (e) => { if (e.target.dataset && e.target.dataset.i === "fix" && S.ui.fix[e.target.dataset.id]) saveDraft(S.ui.fix[e.target.dataset.id]); });
+let lastDown = null;
+document.addEventListener("pointerdown", (e) => { lastDown = e.target; }, true);
+
 document.addEventListener("input", (e) => {
+  const i = e.target.dataset && e.target.dataset.i;
+  if (i === "val" || i === "worked") return rowInput(e.target);
+  if (i && ["fix", "md", "mdstep"].includes(i)) return goalInput(e.target);
   if (e.target.id === "draft") { S.ui.draft = e.target.value; e.target.style.height = "40px"; e.target.style.height = Math.min(140, e.target.scrollHeight) + "px"; }
   if (e.target.id === "qa") S.ui.qa = e.target.value;
   if (e.target.id === "mval") S.ui.mval = e.target.value;
@@ -935,6 +962,7 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.target.id === "draft" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); }
+  if (e.key === "Enter" && e.target.dataset && ["val", "worked"].includes(e.target.dataset.i)) { const b = e.target.closest(".task").querySelector("input[type=checkbox]"); if (!b.disabled) b.click(); return; }
   if ((e.key === "F9" || (e.ctrlKey && e.altKey && e.code === "KeyL")) && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); return demoLevelUp(); }
   if (e.key === "Escape") {
     if (S.ui.lvQueue.length) return lvClose();
@@ -968,14 +996,8 @@ document.addEventListener("submit", (e) => {
   if (kind === "measure") {
     const md = S.ui.modal, v = parseValue(S.ui.mval, md.fmt);
     if (!isFinite(v)) { md.err = "Invalid value"; return render(); }
-    const ghost = ghostOf(f.querySelector("button:not([type=button])"));
-    S.ui.modal = null; render();
-    return guard(async () => {
-      const before = S.status;
-      const r = await api("POST", `/api/goals/${encodeURIComponent(md.goal)}/measure`, { value: v });
-      if (S.screen === "goals") S.goals = await api("GET", "/api/goals");
-      earn(ghost, before, r.status);
-    });
+    const btn = f.querySelector("button:not([type=button])");
+    return closeThen(btn, () => api("POST", gurl(md.goal, "/measure"), { value: v }), `${md.title}: ${fmtVal(v, { fmt: md.fmt, unit: md.unit })}`, () => api("DELETE", gurl(md.goal, "/measure")));
   }
 });
 
@@ -985,11 +1007,10 @@ document.addEventListener("pointerup", barUp);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.status) guard(() => refresh()); });
 window.addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz = setTimeout(render, 150); });
 
-// polling while a plan is being prepared or the assistant is open
+// polling while the assistant is open
 setInterval(() => {
   if (!S.status || document.hidden || S.ui.hold || S.ui.lvQueue.length || drag) return;
-  if ((S.status.jobs && S.status.jobs.length) || S.ui.asst) guard(async () => { await loadStatus(); if (S.ui.asst && !S.ui.sending) await loadAssistant(); render(); });
-  if (S.ui.diffOpen && S.diff && (S.diff.estimating || S.diff.missing)) guard(async () => { S.diff = await api("GET", "/api/difficulty"); render(); });
+  if (S.ui.asst && !S.ui.modal) guard(async () => { await loadStatus(); if (S.ui.asst && !S.ui.sending) await loadAssistant(); render(); });
 }, 12000);
 
 // tooltips of the roadmap steps: [data-tip] shows its text near the pointer

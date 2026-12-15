@@ -1,558 +1,345 @@
-"""What the AI estimates and plans (through claude.ask), with deterministic fallbacks where they make sense.
+"""What the AI is asked (through claude.ask), only when the user starts it, with deterministic fallbacks:
 
-- estimate_goals: name, complexity, stats, metric, dates, work left and the plan (steps with hours, habit hours,
-  dependencies) of the goals of the note (at import); estimate_plans: the plan of stored goals that lack one
-- plan_season: a milestone per goal and month within the hours of the season plan (planner/season.py), then the
-  current month
-- plan_month / plan_week: weekly milestones and daily tasks within the weeks' hours and the daily load
-- classify_todo: goal and difficulty of an ad-hoc todo
+- estimate_goals: type, value, hours, weekly maximum, metric, steps, dependencies of the goals of the note (at the
+  import, and when the user fixes a goal that was not measurable or time-bound)
+- suggest: another wording for a goal of "To fix"
+- estimate_hours: the hours still needed by a goal
+- link_todo: the goal and the hours of a todo ("Elabora")
+
+The plan of the season costs nothing: it is the algorithm of planner/season.py.
 """
-from concurrent.futures import ThreadPoolExecutor
-import json
 import re
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
 
-from . import claude, config, db, game, progression as P, season as SP
-
-STAT_ENUM = list(P.STATS)
+from . import claude, config, db, goals as GO, notes, progression as P, season as SP
 
 ESTIMATE_SYSTEM = """You set up the goals of a personal goal planner with an RPG progression system.
-Write every name and step in the same language as the goals' text (English goals: English; Italian goals: Italian). Answer only with the requested JSON.
+Write names, steps and suggestions in the same language as the goals' text (English goals: English; Italian goals: Italian).
+Answer only with the requested JSON, one item for each goal asked.
 
-For each goal return:
-- name: a short display name in the same language as the goals' text (English goals: English; Italian goals: Italian) (max 40 characters), e.g. "Laurea entro il 28/02" or "5k sotto 22 minuti" for Italian goals, "Graduate by 28/02" or "5k under 22 minutes" for English ones.
-- complexity: 1 low, 2 medium, 3 high: how much work and time the goal needs. Calibration: finishing a degree
-  or passing a professional certification 3; saving +50% of net worth in a year 2; cutting 3 minutes from a 5k
-  time 2; preparing a CV and interview stories 2; booking a medical visit or keeping a 30-day routine 1.
+- name: a short display name (max 40 characters), e.g. "Certificazione entro giugno" or "10k sotto 50 minuti".
+- type:
+  "planned": hours of focused work move it (an exam, a certification, studying, building software, a job search)
+  "tracked": a number that changes over time and is measured now and then, with no tasks (a body measure, a race
+     time, the longest distance, net worth, dates gone on, haircuts tried)
+  "challenge": the same thing for a number of days, weeks or months IN A ROW, or a routine of a fixed length (30 days
+     of a routine, 3 months under a spending limit, 3 months of boxing, a weekly running volume kept for weeks)
+  "checklist": one or a few things to do, with no real hours of work (a trip, a medical visit, an appointment)
+- complexity: 1 low, 2 medium, 3 high: how much work and time the goal needs. Calibration: finishing a degree or
+  passing a professional certification 3; saving +50% of net worth in a year 2; cutting 3 minutes from a 5k time 2;
+  preparing a CV and interview stories 2; booking a medical visit or keeping a 30-day routine 1.
 - stats: the stats the goal trains (0, 1 or 2; two means half each). Defaults by category: Career and Knowledge INT;
-  Palestra/Gym STR (key FOR); Corsa/Running AGI; Looksmaxxing and Vita sociale CHA (key CAR); Experiences and
-  Hobbies SPI; Finances none (empty list: the goal gives level XP only). Known exceptions: a SWE job and a
-  software app give INT only; interview preparation INT+CAR; a software project for an instrument and learning a
-  foreign language INT+SPI; boxing and muay thai FOR+AGI; climbing AGI.
-- kind: "m" when progress is a number measured over time that moves gradually (net worth, a time, a weight, a
-  count of problems, words, dates, days or months in a row), otherwise "t" (progress from tasks). A job offer, a
-  salary, an exam, a booking or a trip are "t". A goal whose target is still to be defined is "t".
-- metric (kind m only): start (the value now, or null if the note does not say it), target, unit (short, English),
-  fmt: "n" number, "eur" money in euro, "time" seconds (for times like 22 min: 1320), "kg", "cm".
-  Lower-is-better goals simply have target < start.
-- tbd: true when the target itself is still to be defined ("da definire", "..."); details like a duration to
-  decide do not count.
+  Palestra/Gym FOR; Corsa/Running AGI; Looksmaxxing and Vita sociale CAR; Experiences and Hobbies SPI; Finances none
+  (empty list: level XP only). Exceptions: a SWE job and a software app INT only; interview preparation INT+CAR; a
+  software project for an instrument and learning a foreign language INT+SPI; boxing and muay thai FOR+AGI;
+  climbing AGI.
 - gold: true only for the net-worth goal (the money the user has).
 - skip: a short reason when the line only points to another goal of the note (e.g. "vedi Vita sociale"), else null.
-- work_left: total difficulty of the work still to do, in points where one task is 1, 2, 3, 5 or 8
-  (a typical goal: 15-60).
-- start, end: ISO dates for the roadmap only when the text gives a date or a time window: end = the deadline
-  (for a window, its end), start = when work should start (not before today); otherwise both null.
-""" + "{plan_rules}"
-
-PLAN_RULES = """
-The plan of each goal (the planner spreads these hours over the calendar by itself):
-- Hours are hours of focused work, not calendar time, for a motivated person working focused, with no buffers or
-  safety margins: the planner adds none. AI estimates usually come out 3-5 times too high: stay lean.
-  Calibration for this user (a software developer): AWS Solutions Architect Associate 40-60 h in all; learning
-  Blind 75 with spaced repetition 40 h; reading a 500-page technical book with notes 25 h; writing a thesis
-  chapter 15-25 h; updating CV and LinkedIn 4 h; booking a visit 0.5 h; a small web app MVP 30-50 h.
-- steps: the steps listed under the goal in the note, in their order, each with note_index (its number in the list
-  given, from 0) and hours. Add steps of yours (note_index null) only where the note's steps leave work out; a goal
-  with no steps in the note gets 2-5 steps of yours. Step texts in the same language as the goals' text (English goals: English; Italian goals: Italian), short (max 60 characters).
-- habit_hours: for a goal that moves through a routine repeated every week (training, running, gym, a diet,
-  saving every month, a daily practice) the hours per week of the routine, with no steps (empty list);
-  otherwise null. habit_weeks: how many weeks the routine must last to reach the goal (e.g. "3 mesi di pugilato"
-  13, "30 giorni di fila" 5); null when it runs until the deadline or the end of the season.
-- depends_on: the keys of goals of this list that must be finished before this one can start (the note says it,
-  e.g. "(dipende da 1-5)" = the goals n=1 to n=5 of the same category); otherwise an empty list.
+- deadline: ISO date the goal must be reached by, when the text gives one: the date of the goal itself, not a later
+  hard limit (for a window like "maggio-giugno 2027", its end). Null when the text gives none: never invent it.
+- measurable: true when anyone could tell if the goal is reached: a number, or a clear result (graduate, sign a job,
+  pass an exam, book a visit, finish a book, take a trip). False when the target is still to be defined
+  ("da definire", "...") or the text is only an activity (practice, study, improve).
+- ask_unit: for a tracked goal whose current and target values are left blank in the text ("... cm → ... cm"), the
+  unit of the two numbers to ask the user; otherwise null.
+- suggestions: when measurable is false or deadline is null (and the type is not challenge): two different rewritings
+  of the goal, each one measurable, with a deadline written dd/mm/yyyy inside the season and a realistic target; if
+  ask_unit is set leave the numbers out of them. Otherwise an empty list. All the other fields describe the goal as
+  the first suggestion puts it.
+- hours (planned only, else null): hours of focused work the whole goal needs from now on, lean, with no buffers or
+  safety margins. AI estimates usually come out 3-5 times too high. Calibration for this user (a software developer):
+  AWS Solutions Architect Associate 40-60; learning Blind 75 with spaced repetition 40; reading a 500-page technical
+  book with notes 25; writing a thesis chapter 15-25; updating CV and LinkedIn 4; a small web app MVP 30-50.
+- week_max (planned only, else null): the most hours a week worth spending on it: spaced practice (problems, a
+  language, an instrument) 2-5, steady study 6-10, a project or a thesis 10-20.
+- metric (tracked only, else null): start (the value now; null if the text does not say it; 0 when counting from
+  nothing), target, unit (short), fmt: "n" number, "eur" money in euro, "time" seconds (22 min = 1320).
+- cadence (tracked only, else null): how often to measure: "month", or "week" for things that move every week.
+- challenge (challenge only, else null): unit day | week | month; count: how many in a row ("3 mesi di yoga":
+  week 13; "sotto 550 euro per 3 mesi di fila": month 3); hours_week: hours of training a week, 0 if it takes none.
+- steps (checklist only, and only if the note lists no steps under the goal; otherwise empty): 1 to 6 short steps.
+- depends_on: keys of the goals that must be finished before this one can start, only when the text says it
+  ("(dipende da 1-5)" = the goals n=1 to n=5 of the same category); otherwise empty.
 """
-ESTIMATE_SYSTEM = ESTIMATE_SYSTEM.replace("{plan_rules}", PLAN_RULES)
 
-STEP_ITEM = {"type": "object", "additionalProperties": False, "required": ["text", "hours", "note_index"],
-             "properties": {"text": {"type": "string"}, "hours": {"type": "number"},
-                            "note_index": {"type": ["integer", "null"]}}}
-PLAN_PROPS = {"steps": {"type": "array", "items": STEP_ITEM},
-              "habit_hours": {"type": ["number", "null"]},
-              "habit_weeks": {"type": ["integer", "null"]},
-              "depends_on": {"type": "array", "items": {"type": "string"}}}
+_N = {"type": ["number", "null"]}
+_S = {"type": ["string", "null"]}
 
-ESTIMATE_SCHEMA = {
-    "type": "object", "required": ["goals"], "additionalProperties": False,
-    "properties": {"goals": {"type": "array", "items": {
-        "type": "object", "additionalProperties": False,
-        "required": ["key", "name", "complexity", "stats", "kind", "metric", "tbd", "gold", "skip", "work_left",
-                     "start", "end", "steps", "habit_hours", "habit_weeks", "depends_on"],
-        "properties": {
-            "key": {"type": "string"}, "name": {"type": "string"},
-            "complexity": {"type": "integer", "enum": [1, 2, 3]},
-            "stats": {"type": "array", "items": {"type": "string", "enum": STAT_ENUM}, "maxItems": 2},
-            "kind": {"type": "string", "enum": ["t", "m"]},
-            "metric": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": False,
-                                                    "required": ["start", "target", "unit", "fmt"],
-                                                    "properties": {"start": {"type": ["number", "null"]},
-                                                                   "target": {"type": "number"},
-                                                                   "unit": {"type": "string"},
-                                                                   "fmt": {"type": "string",
-                                                                           "enum": ["n", "eur", "time", "kg", "cm"]}}}]},
-            "tbd": {"type": "boolean"}, "gold": {"type": "boolean"},
-            "skip": {"type": ["string", "null"]},
-            "work_left": {"type": "integer"},
-            "start": {"type": ["string", "null"]}, "end": {"type": ["string", "null"]}, **PLAN_PROPS}}}}}
-PLANS_SYSTEM = """You estimate the work of the goals of a personal goal planner. Write in the same language as the goals' text (English goals: English; Italian goals: Italian).
-Answer only with the requested JSON.
-""" + PLAN_RULES
-PLANS_SCHEMA = {
-    "type": "object", "required": ["goals"], "additionalProperties": False,
-    "properties": {"goals": {"type": "array", "items": {
-        "type": "object", "additionalProperties": False, "required": ["key", "steps", "habit_hours", "habit_weeks", "depends_on"],
-        "properties": {"key": {"type": "string"}, **PLAN_PROPS}}}}}
+
+def _obj(props: dict) -> dict:
+    return {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
+
+
+def _or_null(x: dict) -> dict:
+    return {"anyOf": [{"type": "null"}, x]}
+
+
+ESTIMATE_SCHEMA = _obj({"goals": {"type": "array", "items": _obj({
+    "key": {"type": "string"}, "name": {"type": "string"}, "type": {"type": "string", "enum": list(GO.TYPES)},
+    "complexity": {"type": "integer", "enum": [1, 2, 3]},
+    "stats": {"type": "array", "items": {"type": "string", "enum": list(P.STATS)}, "maxItems": 2},
+    "gold": {"type": "boolean"}, "skip": _S, "deadline": _S, "measurable": {"type": "boolean"}, "ask_unit": _S,
+    "suggestions": {"type": "array", "items": {"type": "string"}},
+    "hours": _N, "week_max": _N,
+    "metric": _or_null(_obj({"start": _N, "target": {"type": "number"}, "unit": {"type": "string"},
+                             "fmt": {"type": "string", "enum": ["n", "eur", "time"]}})),
+    "cadence": {"type": ["string", "null"], "enum": ["week", "month", None]},
+    "challenge": _or_null(_obj({"unit": {"type": "string", "enum": ["day", "week", "month"]},
+                                "count": {"type": "integer"}, "hours_week": {"type": "number"}})),
+    "steps": {"type": "array", "items": {"type": "string"}},
+    "depends_on": {"type": "array", "items": {"type": "string"}}})}})
 
 
 def _short_name(text: str) -> str:
     t = re.split(r"[(:,]", text)[0].strip()
-    t = re.sub(r"\s+entro il .*$", "", t)
+    t = re.sub(r"\s+(entro il|by) .*$", "", t)
     return (t[:40].rsplit(" ", 1)[0] + "…") if len(t) > 42 else t
 
 
-def heuristic_estimate(g: dict) -> dict:
-    """Used when Claude is not reachable: neutral values the user can fix later."""
-    text = g["text"]
+def _num(x, lo: float, hi: float):
+    return round(min(hi, max(lo, float(x))), 2) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+# ---------------------------------------------------------------- without AI
+
+CHALLENGE_RE = re.compile(r"(\d+)\s+(giorn|settiman|mes|day|week|month)\w*(?=.*(?:di fila|consecutiv|in a row|straight))"
+                          r"|(?:per|for|fare)\s+(\d+)\s+(giorn|settiman|mes|day|week|month)", re.I)
+CHECK_RE = re.compile(r"\b(viaggio|trip|travel|visita|visit|appuntamento|appointment|prenota\w*|book an?)\b", re.I)
+UNITS = {"giorn": "day", "day": "day", "settiman": "week", "week": "week", "mes": "month", "month": "month"}
+
+
+def heuristic(g: dict) -> dict:
+    """Used when Claude is not reachable: neutral values the user can change later."""
+    text = notes.DATE_RE.sub("", g["text"])
     low = text.lower()
-    gold = g["category"].lower() == "finances" and "patrimonio" in low
-    metric = None
-    if gold:
-        nums = [float(n) * 1000 for n in re.findall(r"(\d+)k", low)]
-        if nums:
-            metric = {"start": None, "target": nums[0], "unit": "€", "fmt": "eur"}
-    today = config.today()
-    end = g.get("deadline")
-    return {"key": g["key"], "name": _short_name(text), "complexity": 2, "stats": list(P.default_shares(g["category"])),
-            "kind": "m" if metric else "t", "metric": metric, "tbd": g["tbd"], "gold": gold,
-            "skip": "points to another goal" if "(vedi " in low else None, "work_left": 26,
-            "start": today.isoformat() if end else None, "end": end}
+    gold = g["category"].lower() == "finances" and ("patrimonio" in low or "net worth" in low)
+    metric = chal = None
+    m = CHALLENGE_RE.search(text)
+    nums = [float(a.replace(",", ".")) * (1000 if k else 1) for a, k in re.findall(r"(\d+(?:[.,]\d+)?)\s*(k\b)?", low)]
+    if gold and nums:
+        kind, metric = "tracked", {"start": None, "target": nums[0], "unit": "€", "fmt": "eur"}
+    elif m:
+        kind = "challenge"
+        chal = {"unit": UNITS[(m.group(2) or m.group(4)).lower()], "count": int(m.group(1) or m.group(3)), "hours_week": 2}
+    elif CHECK_RE.search(text):
+        kind = "checklist"
+    else:
+        kind = "tracked" if "→" in text else "planned"
+    return {"key": g["key"], "name": _short_name(g["text"]), "type": kind, "complexity": 2,
+            "stats": list(P.default_shares(g["category"])), "gold": gold,
+            "skip": "points to another goal" if "(vedi " in low else None, "deadline": g.get("deadline"),
+            "measurable": not g.get("tbd"), "ask_unit": "cm" if kind == "tracked" and " cm" in low and not nums else None,
+            "suggestions": [], "hours": 20, "week_max": 6, "metric": metric, "cadence": "month", "challenge": chal,
+            "steps": [], "depends_on": []}
 
 
-def estimate_goals(note_goals: list[dict]) -> tuple[dict, str | None]:
-    """{key: estimate} for the goals; falls back to heuristics (and says why) when Claude fails."""
-    if not note_goals:
+# ---------------------------------------------------------------- the estimate
+
+def estimate_goals(gs: list[dict], year: int, others: list[dict] = (), fixed: bool = False) -> tuple[dict, str | None]:
+    """{key: goal columns} for goals shaped as notes.parse gives them, and a warning if the AI did not answer.
+    others: all the goals of the season, for the dependencies. fixed: the goals were corrected by the user: their
+    type (g["type"]) and text are final, they always come out active."""
+    if not gs:
         return {}, None
-    if len(note_goals) > 12:
-        # whole categories together (dependencies are mostly within one), at most ~12 goals a call, in parallel
-        chunks, cur = [], []
-        for cat in dict.fromkeys(g["category"] for g in note_goals):
-            part = [g for g in note_goals if g["category"] == cat]
-            if cur and len(cur) + len(part) > 12:
-                chunks.append(cur); cur = []
-            cur += part
-        chunks.append(cur)
-        if len(chunks) > 1:
-            with ThreadPoolExecutor(max_workers=4) as ex:
-                outs = list(ex.map(lambda c: _estimate_chunk(c, note_goals), chunks))
-            result = {k: v for r, _ in outs for k, v in r.items()}
-            warns = [w for _, w in outs if w]
-            return result, ("; ".join(dict.fromkeys(warns)) if warns else None)
-    return _estimate_chunk(note_goals, note_goals)
+    chunks, cur = [], []        # whole categories together, at most ~12 goals a call, in parallel
+    for cat in dict.fromkeys(g["category"] for g in gs):
+        part = [g for g in gs if g["category"] == cat]
+        if cur and len(cur) + len(part) > 12:
+            chunks.append(cur)
+            cur = []
+        cur += part
+    chunks.append(cur)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        outs = list(ex.map(lambda c: _estimate(c, year, list(others) or gs, fixed), chunks))
+    warns = [w for _, w in outs if w]
+    return {k: v for r, _ in outs for k, v in r.items()}, "; ".join(dict.fromkeys(warns)) or None
 
 
-def _estimate_chunk(note_goals: list[dict], all_goals: list[dict]) -> tuple[dict, str | None]:
-    today = config.today()
-    lines = goal_lines(note_goals)
-    contexts = {g["category"]: g["context"] for g in note_goals if g.get("context")}
-    ctx = "".join(f"\nNotes of the category {c} (e.g. the starting situation, use it for metric start values):\n"
-                  + "\n".join(f"  {line}" for line in lines_) for c, lines_ in contexts.items())
-    prompt = (f"Today is {today.isoformat()}. Goals of the note:\n" + "\n".join(lines) + ctx)
+def from_stored(g: dict, year: int, keys: set) -> dict:
+    """A corrected goal from the estimate kept since the import (g["est"]), without asking the AI again."""
+    e = dict(g["est"])
+    m = e.get("metric")
+    nums = [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", notes.DATE_RE.sub("", g["text"]))]
+    if m and m.get("fmt") == "n" and not g.get("metric") and nums and m["target"] not in nums:
+        e["metric"] = dict(m, target=nums[-1])
+    return columns(e, g, year, keys, True)
+
+
+def _estimate(gs: list[dict], year: int, others: list[dict], fixed: bool) -> tuple[dict, str | None]:
+    n: dict[str, int] = {}
+    for g in others:
+        n[g["category"]] = n.get(g["category"], 0) + 1
+        g["n"] = n[g["category"]]
+    number = {g["key"]: g["n"] for g in others}
+    mine = {g["key"] for g in gs}
+    lines = [f"- key={g['key']} | category={g['category']} | n={number.get(g['key'], '-')} | {g['priority']} | {g['text']}"
+             + (f" | type={g['type']}" if fixed else "") + "".join(f"\n    - {s['text']}" for s in g.get("steps") or [])
+             for g in gs]
+    rest = [f"- key={g['key']} | {g['category']} | n={g['n']} | {g['text'][:80]}" for g in others if g["key"] not in mine]
+    ctx = {g["category"]: g["context"] for g in gs if g.get("context")}
+    prompt = (f"Today is {config.today().isoformat()}. The season ends on {SP.season_end(year).isoformat()}.\nGoals:\n"
+              + "\n".join(lines)
+              + "".join(f"\nNotes of the category {c} (e.g. the starting situation, for the metric start):\n"
+                        + "\n".join(f"  {x}" for x in xs) for c, xs in ctx.items())
+              + ("\n\nOther goals of the season (do not return them, only for depends_on):\n" + "\n".join(rest) if rest else "")
+              + ("\n\nThe user has already corrected these goals: keep the type given for each one and fill the fields "
+                 "of that type." if fixed else ""))
+    keys = {g["key"] for g in others}
+    got, why = {}, None
     try:
         out = claude.ask(ESTIMATE_SYSTEM, prompt, ESTIMATE_SCHEMA)
-        got = {e["key"]: e for e in out.get("goals", []) if isinstance(e, dict) and e.get("key")}
-        result, missing = {}, 0
-        keys = {g["key"] for g in all_goals}
-        for g in note_goals:
-            e = got.get(g["key"])
-            if e is None:
-                missing += 1
-                result[g["key"]] = dict(sanitize_estimate(heuristic_estimate(g), g), plan=None)
-            else:
-                result[g["key"]] = dict(sanitize_estimate(e, g), plan=sanitize_plan(e, g, keys))
-        return result, (f"{missing} goals estimated without AI" if missing else None)
+        got = {e["key"]: e for e in out.get("goals") or [] if isinstance(e, dict) and e.get("key")}
+        missing = sum(1 for g in gs if g["key"] not in got)
+        why = f"{missing} goals estimated without AI" if missing else None
     except claude.ClaudeError as e:
-        return ({g["key"]: dict(sanitize_estimate(heuristic_estimate(g), g), plan=None) for g in note_goals},
-                f"AI not available: {e}")
-
-
-def goal_lines(gs: list[dict]) -> list[str]:
-    """The goals for a prompt: key, number in the category, priority, text, numbered steps with their dates."""
-    lines, n = [], {}
+        why = f"AI not available: {e}"
+    out = {}
     for g in gs:
-        n[g["category"]] = n.get(g["category"], 0) + 1
-        steps = "".join(f"\n    {i}. {s['text']}" for i, s in enumerate(g.get("steps") or []))
-        lines.append(f"- key={g.get('key') or g['id']} | category={g['category']} | n={n[g['category']]} | "
-                     f"{g['priority']} | {g['text']}{steps}")
-    return lines
-
-
-def sanitize_plan(e: dict, g: dict, keys: set) -> dict:
-    """The goal's plan from the AI's answer: the note's steps keep their text and date, the AI's are marked."""
-    note_steps = g.get("steps") or []
-    habit = e.get("habit_hours")
-    habit = round(min(40.0, max(0.25, float(habit))), 2) if isinstance(habit, (int, float)) and habit > 0 else None
-    steps = []                                      # (note index or None, step)
-    for st in e.get("steps") or []:
-        try:
-            hours = round(min(400.0, max(0.25, float(st.get("hours") or 0))), 2)
-        except (TypeError, ValueError):
-            continue
-        i = st.get("note_index")
-        if isinstance(i, int) and 0 <= i < len(note_steps) and i not in {x[0] for x in steps}:
-            steps.append((i, {"text": note_steps[i]["text"][:200], "hours": hours, "due": note_steps[i].get("date"),
-                              "source": "note"}))
-        elif str(st.get("text") or "").strip():
-            steps.append((None, {"text": str(st["text"]).strip()[:80], "hours": hours, "due": None, "source": "ai"}))
-    if habit:
-        steps = []
-    else:
-        sizes = sorted(x[1]["hours"] for x in steps) or [4.0]
-        for i, ns in enumerate(note_steps):            # a note step the AI left out goes back after its predecessor
-            if i in {x[0] for x in steps}:
-                continue
-            at = max([k + 1 for k, x in enumerate(steps) if x[0] is not None and x[0] < i], default=0)
-            steps.insert(at, (i, {"text": ns["text"][:200], "hours": sizes[len(sizes) // 2], "due": ns.get("date"),
-                                  "source": "note"}))
-        if not steps:
-            steps = [(None, {"text": "Lavoro sull'obiettivo", "hours": 10.0, "due": None, "source": "ai"})]
-    steps = [x[1] for x in steps]
-    deps = [d for d in e.get("depends_on") or [] if d in keys and d != (g.get("key") or g.get("id"))]
-    hw = e.get("habit_weeks")
-    hw = max(1, min(60, int(hw))) if habit and isinstance(hw, (int, float)) and hw > 0 else None
-    return {"steps": steps, "habit_hours": habit, "habit_weeks": hw, "depends_on": deps, "estimated_at": game.now_iso()}
-
-
-def estimate_plans(gs: list[dict]) -> dict:
-    """{goal id: plan} for stored goals (without a plan yet). Raises claude.ClaudeError."""
-    if not gs:
-        return {}
-    all_gs = game.goals()
-    keys = {g["id"] for g in all_gs}
-    prompt = (f"Today is {config.today().isoformat()}. All the goals of the season, for the dependencies:\n"
-              + "\n".join(f"- key={g['id']} | {g['category']} | {g['priority']} | {g['name']}" for g in all_gs)
-              + "\n\nEstimate these goals:\n" + "\n".join(goal_lines(gs)))
-    out = claude.ask(PLANS_SYSTEM, prompt, PLANS_SCHEMA, timeout=max(config.CLAUDE_TIMEOUT, 600))
-    got = {e["key"]: e for e in out.get("goals", []) if isinstance(e, dict) and e.get("key")}
-    return {g["id"]: sanitize_plan(got.get(g["id"]) or {}, g, keys) for g in gs}
-
-
-def _iso(s) -> str | None:
-    d = game.parse_day(s)
-    return d.isoformat() if d else None
-
-
-def sanitize_estimate(e: dict, g: dict) -> dict:
-    stats = [s for s in (e.get("stats") or []) if s in P.STATS][:2]
-    metric = e.get("metric") if e.get("kind") == "m" and isinstance(e.get("metric"), dict) and not e.get("tbd") else None
-    if metric is not None:
-        try:
-            metric = {"start": None if metric.get("start") is None else float(metric["start"]),
-                      "target": float(metric["target"]), "unit": str(metric.get("unit") or "")[:20],
-                      "fmt": metric.get("fmt") if metric.get("fmt") in ("n", "eur", "time", "kg", "cm") else "n"}
-        except (TypeError, ValueError, KeyError):
-            metric = None
-    if metric is not None and metric["start"] is not None and metric["start"] == metric["target"]:
-        metric = None
-    start, end = _iso(e.get("start")), _iso(e.get("end"))
-    if start and end and end < start:
-        start, end = end, start
-    if bool(start) != bool(end):
-        start = start or (config.today().isoformat() if end else None)
-        end = end or None
-        if not end:
-            start = None
-    return {"name": (str(e.get("name") or "").strip() or _short_name(g["text"]))[:60],
-            "complexity": min(3, max(1, int(e.get("complexity") or 2))),
-            "shares": {s: 1.0 / len(stats) for s in stats},
-            "kind": "m" if metric else "t", "metric": metric, "tbd": bool(e.get("tbd")),
-            "gold": bool(e.get("gold")) and bool(metric), "skip": e.get("skip") or None,
-            "work_left": max(1, min(400, int(e.get("work_left") or 26))), "start": start, "end": end}
-
-
-# ---------------------------------------------------------------- planning
-
-PLAN_SYSTEM = """You plan the goals of the user, a software developer studying for a degree, in an RPG-style goal
-planner. Write task and milestone texts in the same language as the goals' text (English goals: English; Italian goals: Italian), short and concrete (max 70 characters), like
-"Tesi: rileggere il capitolo 3" for Italian goals, "Thesis: reread chapter 3" for English ones, "Blind 75: Two Sum, Valid Anagram". Answer only with the requested JSON.
-
-Rules:
-- The hours of each goal in each period are already decided by the planner: they are a budget. Plan what fits in
-  those hours, as early as possible; never promise more work than the hours allow, and never pad.
-- A milestone is a concrete, checkable result (done or not done at the end of the period), not an activity.
-- Respect the daily load given: the number of tasks per work day and no planned tasks on rest days.
-- Goals with a metric (kind m) progress through measures: give their tasks a metric_delta only when doing the
-  task moves the number by a known amount (e.g. +1 problem solved, +20 words); otherwise null.
-- Tasks of goals without a metric need a difficulty in points: 1, 2, 3, 5 or 8 (1 = a quick errand, 8 = a big
-  piece of work), and minutes of focused work.
-- work_left: for each goal you plan, the total difficulty still left after this period, in the same points.
-- Never repeat tasks already done. Use only the goal ids given.
-"""
-
-TASK_ITEM = {"type": "object", "additionalProperties": False,
-             "required": ["day", "goal_id", "text", "minutes", "difficulty", "metric_delta"],
-             "properties": {"day": {"type": "string"}, "goal_id": {"type": ["string", "null"]},
-                            "text": {"type": "string"}, "minutes": {"type": "integer"},
-                            "difficulty": {"type": "integer", "enum": list(P.DIFFICULTIES)},
-                            "metric_delta": {"type": ["number", "null"]}}}
-MONTH_MS_ITEM = {"type": "object", "additionalProperties": False, "required": ["goal_id", "month", "text"],
-                 "properties": {"goal_id": {"type": "string"}, "month": {"type": "string"}, "text": {"type": "string"}}}
-SEASON_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["summary", "milestones"],
-                 "properties": {"summary": {"type": "string"},
-                                "milestones": {"type": "array", "items": MONTH_MS_ITEM}}}
-MILESTONE_ITEM = {"type": "object", "additionalProperties": False, "required": ["goal_id", "week", "text"],
-                  "properties": {"goal_id": {"type": "string"}, "week": {"type": ["string", "null"]},
-                                 "text": {"type": "string"}}}
-WORK_ITEM = {"type": "object", "additionalProperties": False, "required": ["goal_id", "work_left"],
-             "properties": {"goal_id": {"type": "string"}, "work_left": {"type": "integer"}}}
-WEEK_SCHEMA = {"type": "object", "additionalProperties": False,
-               "required": ["summary", "milestones", "tasks", "work_left"],
-               "properties": {"summary": {"type": "string"},
-                              "milestones": {"type": "array", "items": MILESTONE_ITEM},
-                              "tasks": {"type": "array", "items": TASK_ITEM},
-                              "work_left": {"type": "array", "items": WORK_ITEM}}}
-
-
-def context(today: date | None = None) -> str:
-    """The goals with progress, dates and work left, for the planning prompts and the assistant."""
-    today = today or config.today()
-    gv = game.goals_view()
-    out = [f"Today: {today.isoformat()} ({today.strftime('%A')})."]
-    for g in gv["goals"]:
-        prog = f"{100 * g['xp'] / g['max']:.0f}%" if g["max"] else "0%"
-        bits = [f"id={g['id']}", g["priority"], g["category"], g["name"], f"progress {prog}"]
-        if g["done"]:
-            bits.append("COMPLETED")
-        if g["kind"] in ("m", "m0"):
-            bits.append(f"metric {g['metric_text']}")
+        if g["key"] in got:
+            out[g["key"]] = columns(got[g["key"]], g, year, keys, fixed)
+        elif g.get("est"):
+            out[g["key"]] = from_stored(g, year, keys)
         else:
-            bits.append(f"work_left {g['work_left']}")
-        if g["start"] and g["end"]:
-            bits.append(f"roadmap {g['start']}→{g['end']}")
-        if g["deadline"]:
-            bits.append(f"deadline {g['deadline']}")
-        if g["tbd"]:
-            bits.append("target to define")
-        line = " | ".join(bits) + f"\n    note: {g['text']}"
-        for s in g["steps"]:
-            line += f"\n    - {s['text']}"
-        out.append(line)
-    return "\n".join(out)
+            out[g["key"]] = dict(columns(heuristic(g), g, year, keys, fixed), guess=True)
+    return out, why
 
 
-def _existing_tasks(a: date, b: date) -> str:
-    rows = game.tasks_between(a, b)
-    if not rows:
-        return "none"
-    return "\n".join(f"- {t['day']} [{'done' if t['done_at'] else 'open'}] {t['text']} (goal {t['goal_id'] or '-'})"
-                     for t in rows)
-
-
-DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-
-
-def load_text(mode_id: str | None) -> str:
-    m = SP.mode(mode_id)
-    rest = ", ".join(DAY_NAMES[i] for i in m["rest"]) or "none"
-    return (f"Daily load (difficulty {m['name']}): {m['tasks'][0]}-{m['tasks'][1]} planned tasks and about "
-            f"{m['hours']:g} hours of focused work per work day; rest days with no planned tasks: {rest}.")
-
-
-def _names() -> dict:
-    return {g["id"]: g["name"] for g in game.goals()}
-
-
-def _budget(row: dict, names: dict, habits=()) -> str:
-    return ", ".join(f"{names.get(gid, gid)} [{gid}] {h:g} h" + (" (habit)" if gid in habits else "")
-                     for gid, h in sorted(row.items(), key=lambda x: -x[1])) or "none"
-
-
-def _active_steps(plan: dict, gid: str, a: str, b: str) -> list[dict]:
-    return [st for st in (plan.get("steps") or {}).get(gid, [])
-            if st.get("start") and st["start"] <= b and (st.get("end") or "9999") >= a]
-
-
-def plan_season(instructions: str = "") -> dict:
-    """The whole season: the packer's hours (already in the payload), a milestone per goal and month written by
-    the AI within those hours, then the weekly milestones and this week's tasks of the current month."""
-    today = config.today()
-    mode_id = game.difficulty() or "hunter"
-    plan = game.pack_now(mode_id)
-    names = _names()
-    months = SP.month_hours(plan["weeks"])
-    habits = set(plan.get("habits") or [])
-    blocks = []
-    for mo in sorted(months):
-        row = {gid: h for gid, h in months[mo].items() if gid not in habits}
-        if not row:
-            continue
-        first, last = f"{mo}-01", f"{mo}-31"
-        lines = []
-        for gid, h in sorted(row.items(), key=lambda x: -x[1]):
-            st = _active_steps(plan, gid, first, last)
-            lines.append(f"  - {names.get(gid, gid)} [{gid}] {h:g} h; steps: "
-                         + ("; ".join(f"{x['text']} ({x['hours']:g} h{', due ' + x['due'] if x.get('due') else ''})" for x in st) or "-"))
-        blocks.append(f"{game.month_label(mo)} ({mo}):\n" + "\n".join(lines))
-    prompt = (f"{context(today)}\n\nThe season plan: hours of focused work per goal and month, with the steps the "
-              f"planner puts in that month.\n" + "\n".join(blocks)
-              + "\n\nFor every goal in every month above write one milestone (two only for 25 h or more): what is "
-              "finished at the end of that month with those hours. month = YYYY-MM. Habits are not listed: skip them."
-              + (f"\n\nThe user asks: {instructions}" if instructions else ""))
-    out = claude.ask(PLAN_SYSTEM, prompt, SEASON_SCHEMA, timeout=max(config.CLAUDE_TIMEOUT, 900))
-    ids = set(names)
-    month_ms = [{"goal_id": m["goal_id"], "month": m["month"][:7], "week": None, "text": str(m["text"]).strip()[:200]}
-                for m in out.get("milestones") or []
-                if m.get("goal_id") in ids and str(m.get("month") or "")[:7] in months and str(m.get("text") or "").strip()]
-    cur = today.strftime("%Y-%m")
-    month = plan_month(cur, instructions, plan=plan,
-                       month_ms=[m for m in month_ms if m["month"] == cur])
-    return dict(month, kind="season", season=game.season(), difficulty=mode_id, month_milestones=month_ms,
-                summary=(str(out.get("summary") or "")[:400] + " " + month.get("summary", "")).strip()[:900])
-
-
-def plan_month(month: str, instructions: str = "", plan: dict | None = None, month_ms: list | None = None) -> dict:
-    """A proposal payload for the month: weekly milestones within the weeks' hours, the tasks of the week to plan."""
-    y, m = int(month[:4]), int(month[5:7])
-    first = date(y, m, 1)
-    last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
-    today = config.today()
-    mode_id = game.difficulty() or "hunter"
-    plan = plan or game.pack_now(mode_id)
-    names = _names()
-    # the weeks still to come of the month; the week to fill with tasks: the current one if the month is running
-    weeks = [w for w in game.weeks_of_month(month) if date.fromisoformat(w) + timedelta(days=6) >= today]
-    if first <= today <= last and game.monday(today).isoformat() not in weeks:
-        weeks.insert(0, game.monday(today).isoformat())
-    wk = game.monday(today) if first <= today <= last else game.monday(first)
-    wk_end = wk + timedelta(days=6)
-    if month_ms is None:
-        month_ms = [{"goal_id": x["goal_id"], "text": x["text"]} for x in
-                    db.q("SELECT goal_id, text FROM milestones WHERE month=? AND week IS NULL AND done_at IS NULL", (month,))]
-    mtext = "\n".join(f"- {names.get(x['goal_id'], x['goal_id'])} [{x['goal_id']}]: {x['text']}" for x in month_ms) or "none"
-    habits = set(plan.get("habits") or [])
-    budget = "\n".join(f"- week of {w}: {_budget((plan.get('weeks') or {}).get(w, {}), names, habits)}" for w in weeks)
-    prompt = (f"{context(today)}\n\n{load_text(mode_id)}\n\nPlan {game.month_label(month)} ({first} to {last}).\n"
-              f"Milestones of the month:\n{mtext}\n"
-              f"Hours per goal in each week (the budget):\n{budget}\n"
-              f"1. milestones: for each goal with hours in a week, one milestone for that week (week = its Monday), "
-              f"leading to the milestones of the month. Habits get tasks but no milestones.\n"
-              f"2. tasks: daily tasks for the week {wk} – {wk_end} only, not before {today}, within that week's hours.\n"
-              f"Tasks already in that week:\n{_existing_tasks(wk, wk_end)}\n"
-              + (f"\nThe user asks: {instructions}\n" if instructions else ""))
-    out = claude.ask(PLAN_SYSTEM, prompt, WEEK_SCHEMA)
-    res = clean_plan(out, month=month, week=wk.isoformat(), weeks=weeks)
-    return dict(res, plan=plan, difficulty=mode_id)
-
-
-def plan_week(week: str, instructions: str = "") -> dict:
-    wk = game.monday(game.parse_day(week) or config.today())
-    wk_end = wk + timedelta(days=6)
-    today = config.today()
-    month = wk.strftime("%Y-%m")
-    mode_id = game.difficulty() or "hunter"
-    plan = game.pack_now(mode_id, start=max(today, wk))
-    names = _names()
-    ms = game.roadmap_view()["milestones"]
-    mtext = "\n".join(f"- {m['goal']}: {m['text']}" for m in ms if m["week"] == wk.isoformat()) or "none"
-    month_text = "\n".join(f"- {m['goal']}: {m['text']}" for m in ms if m["month"] == month and not m["week"]) or "none"
-    prompt = (f"{context(today)}\n\n{load_text(mode_id)}\n\nPlan the week {wk} – {wk_end} with daily tasks "
-              f"(not before {today}).\n"
-              f"Hours per goal this week (the budget): "
-              f"{_budget((plan.get('weeks') or {}).get(wk.isoformat(), {}), names, set(plan.get('habits') or []))}\n"
-              f"Milestones of the month:\n{month_text}\n"
-              f"Milestones already set for this week:\n{mtext}\n"
-              f"Tasks already in the week (keep the done ones, you may replace the open ones):\n"
-              f"{_existing_tasks(wk, wk_end)}\n"
-              f"Return milestones only if the week has none yet (week = {wk}); habits get none.\n"
-              + (f"\nThe user asks: {instructions}\n" if instructions else ""))
-    out = claude.ask(PLAN_SYSTEM, prompt, WEEK_SCHEMA)
-    res = clean_plan(out, month=month, week=wk.isoformat(), weeks=[wk.isoformat()])
-    return dict(res, plan=plan, difficulty=mode_id)
-
-
-def fit_days(tasks: list[dict], wk: date, mode_id: str | None, keep: dict | None = None) -> list[dict]:
-    """The daily load in code: no planned task on rest days, at most the difficulty's tasks per day; the extra
-    ones move to the next work day of the week with room (else the previous one), or are dropped."""
-    m = SP.mode(mode_id)
-    today = config.today()
-    cap = m["tasks"][1]
-    days = [wk + timedelta(days=i) for i in range(7)]
-    open_days = [d for d in days if d >= today and d.weekday() not in m["rest"]]
-    count = {d.isoformat(): (keep or {}).get(d.isoformat(), 0) for d in days}
-    out = []
-    for t in sorted(tasks, key=lambda t: t["day"]):
-        d = date.fromisoformat(t["day"])
-        cands = [x for x in open_days if x >= d] + [x for x in reversed(open_days) if x < d]
-        for x in cands:
-            if count[x.isoformat()] < cap:
-                count[x.isoformat()] += 1
-                out.append(dict(t, day=x.isoformat()))
-                break
+def columns(e: dict, g: dict, year: int, keys: set, fixed: bool = False) -> dict:
+    """The columns of the goal from an answer, checked: a goal that is not measurable or not time-bound is "to fix".
+    Besides the columns: skip, and guess when the AI did not answer."""
+    kind = g["type"] if fixed else e.get("type") if e.get("type") in GO.TYPES else "planned"
+    stats = [s for s in e.get("stats") or [] if s in P.STATS][:2]
+    end = SP.season_end(year).isoformat()
+    ds = g.get("dates") or []
+    dl = GO.iso(GO.day(e.get("deadline")))
+    if ds and dl not in ds:
+        dl = max(ds)
+    if fixed and not ds:
+        dl = None
+    out = {"name": (str(e.get("name") or "").strip() or _short_name(g["text"]))[:60], "gtype": kind,
+           "complexity": min(3, max(1, int(e.get("complexity") or 2))), "shares": {s: 1.0 / len(stats) for s in stats},
+           "hours": None, "week_max": None, "metric": None, "cadence": None, "chal": None,
+           "deps": [d for d in e.get("depends_on") or [] if d in keys and d != g["key"]], "skip": e.get("skip") or None}
+    steps = [{"text": s["text"][:200], "date": s.get("date"), "done_at": None} for s in g.get("steps") or []]
+    measurable = fixed or (bool(e.get("measurable", True)) and not (kind != "checklist" and g.get("tbd")))
+    ask = None
+    if kind == "planned":
+        out["hours"] = _num(e.get("hours"), 0.5, 1000) or 20.0
+        out["week_max"] = _num(e.get("week_max"), 0.5, 60) or 6.0
+    elif kind == "tracked":
+        out["cadence"] = e.get("cadence") if e.get("cadence") in ("week", "month") else "month"
+        out["metric"] = _metric(g.get("metric") or e.get("metric"))
+        if fixed and not out["metric"]:
+            nums = re.findall(r"\d+(?:[.,]\d+)?", notes.DATE_RE.sub("", g["text"]))
+            out["metric"] = {"start": None, "target": float(nums[-1].replace(",", ".")) if nums else 1.0, "unit": "", "fmt": "n"}
+        if not out["metric"] or not measurable:
+            measurable, ask = False, str(e.get("ask_unit") or (e.get("metric") or {}).get("unit") or "")[:12] or None
+            out["metric"] = out["metric"] if fixed else None
+    elif kind == "challenge":
+        c = e.get("challenge") or (heuristic(g).get("challenge")) or {}
+        out["chal"] = {"unit": c.get("unit") if c.get("unit") in ("day", "week", "month") else "day",
+                       "count": max(1, min(400, int(c.get("count") or 30))),
+                       "hours": _num(c.get("hours_week"), 0, 40) or 0.0, "lost": []}
+        dl = dl or end
+    if kind == "checklist":
+        texts = [str(x).strip() for x in e.get("steps") or [] if str(x).strip()]
+        out["checks"] = steps or [{"text": x[:200], "date": None, "done_at": None} for x in texts] \
+            or [{"text": out["name"], "date": None, "done_at": None}]
+    else:
+        out["checks"] = [s for s in steps if s["date"]]
+    out["deadline"] = dl
+    out["gold"] = 1 if e.get("gold") and out["metric"] else 0
+    miss = ([] if measurable else ["measurable"]) + ([] if dl else ["time"])
+    out["state"], out["fix"] = "active", None
+    if miss and not fixed:
+        sugs = [str(x).strip()[:400] for x in e.get("suggestions") or [] if str(x).strip()] or [fallback_text(g, year)]
+        out["state"] = "fix"
+        out["fix"] = {"miss": miss, "sugs": sugs, "n": 0, "text": sugs[0], "unit": ask, "start": None, "target": None,
+                      "est": e}
     return out
 
 
-def clean_plan(out: dict, month: str, week: str, weeks: list[str]) -> dict:
-    ids = {g["id"] for g in game.goals()}
-    wk = date.fromisoformat(week)
-    today = config.today()
-    tasks = []
-    for t in out.get("tasks") or []:
-        d = game.parse_day(t.get("day"))
-        if not d or d < max(wk, today) or d > wk + timedelta(days=6) or not str(t.get("text") or "").strip():
-            continue
-        gid = t.get("goal_id") if t.get("goal_id") in ids else None
-        tasks.append({"day": d.isoformat(), "goal_id": gid, "text": str(t["text"]).strip()[:200],
-                      "minutes": max(5, min(600, int(t.get("minutes") or 30))),
-                      "difficulty": game.normalize_difficulty(t.get("difficulty")),
-                      "metric_delta": t.get("metric_delta") if isinstance(t.get("metric_delta"), (int, float)) else None})
-    keep = {}
-    for t in game.tasks_between(wk, wk + timedelta(days=6)):
-        if t["done_at"] or t["source"] != "plan":
-            keep[t["day"]] = keep.get(t["day"], 0) + 1
-    tasks = fit_days(tasks, wk, game.difficulty(), keep)
-    mss = []
-    for m in out.get("milestones") or []:
-        if m.get("goal_id") not in ids or not str(m.get("text") or "").strip():
-            continue
-        w = m.get("week")
-        w = game.monday(game.parse_day(w)).isoformat() if game.parse_day(w) else None
-        if w is not None and w not in weeks:
-            continue
-        mss.append({"goal_id": m["goal_id"], "week": w, "month": month, "text": str(m["text"]).strip()[:200]})
-    work = [{"goal_id": w["goal_id"], "work_left": max(1, min(400, int(w.get("work_left") or 1)))}
-            for w in out.get("work_left") or [] if w.get("goal_id") in ids]
-    spans = []
-    for s in out.get("spans") or []:
-        a, b = game.parse_day(s.get("start")), game.parse_day(s.get("end"))
-        if s.get("goal_id") in ids and a and b:
-            spans.append({"goal_id": s["goal_id"], "start": min(a, b).isoformat(), "end": max(a, b).isoformat()})
-    return {"month": month, "week": week, "weeks": weeks, "summary": str(out.get("summary") or "")[:600],
-            "tasks": tasks, "milestones": mss, "work_left": work, "spans": spans}
-
-
-CLASSIFY_SCHEMA = {"type": "object", "additionalProperties": False,
-                   "required": ["goal_id", "difficulty", "metric_delta"],
-                   "properties": {"goal_id": {"type": ["string", "null"]},
-                                  "difficulty": {"type": "integer", "enum": list(P.DIFFICULTIES)},
-                                  "metric_delta": {"type": ["number", "null"]}}}
-
-
-def classify_todo(text: str) -> dict | None:
-    """The goal an ad-hoc todo belongs to, with its difficulty; None if it belongs to none."""
-    gs = game.goals()
-    if not gs:
+def _metric(m) -> dict | None:
+    if not isinstance(m, dict):
         return None
-    lst = "\n".join(f"- id={g['id']} | {g['category']} | {g['name']} | {g['text'][:120]}"
-                    + (" | metric" if g.get("kind") == "m" else "") for g in gs if not g.get("completed_at"))
-    prompt = (f"Goals:\n{lst}\n\nTodo: {text}\n\nWhich goal does this todo move forward? goal_id null if none "
-              f"(an errand unrelated to the goals). difficulty 1, 2, 3, 5 or 8. metric_delta: for a metric goal, "
-              f"how much the todo moves the number if known, else null.")
-    out = claude.ask(PLAN_SYSTEM, prompt, CLASSIFY_SCHEMA, timeout=120)
-    ids = {g["id"] for g in gs}
-    if out.get("goal_id") not in ids:
+    try:
+        out = {"start": None if m.get("start") is None else float(m["start"]), "target": float(m["target"]),
+               "unit": str(m.get("unit") or "")[:20], "fmt": m.get("fmt") if m.get("fmt") in ("n", "eur", "time") else "n"}
+    except (TypeError, ValueError, KeyError):
         return None
-    return {"goal_id": out["goal_id"], "difficulty": game.normalize_difficulty(out.get("difficulty")),
-            "metric_delta": out.get("metric_delta") if isinstance(out.get("metric_delta"), (int, float)) else None}
+    return None if out["start"] == out["target"] else out
 
 
-def dumps(x) -> str:
-    return json.dumps(x, ensure_ascii=False)
+def fallback_text(g: dict, year: int) -> str:
+    """The text with a deadline, when there is no suggestion."""
+    t = g["text"] if len(g["text"]) < 160 else _short_name(g["text"])
+    return t if notes.dates(t) else f"{t} — {SP.season_end(year):%d/%m/%Y}"
+
+
+# ---------------------------------------------------------------- the other questions
+
+def suggest(g: dict, year: int, seen: list[str]) -> str:
+    """Another wording of a goal of "To fix". Raises claude.ClaudeError."""
+    out = claude.ask("You rewrite personal goals so that they are measurable and time-bound: a number or a clear result, "
+                     "and a deadline written dd/mm/yyyy. One sentence, in the language of the goal, close to what the user "
+                     "meant, with a realistic target. Answer only with the requested JSON.",
+                     f"Today is {config.today().isoformat()}; the season ends on {SP.season_end(year).isoformat()}.\n"
+                     f"Goal ({g['category']}): {g['text']}\n"
+                     + ("Leave the current and target numbers out: the user types them in two fields.\n"
+                        if (g.get("fix") or {}).get("unit") else "")
+                     + "Already proposed, give a different one:\n" + "\n".join(f"- {s}" for s in seen),
+                     _obj({"text": {"type": "string"}}), timeout=120)
+    text = str(out.get("text") or "").strip()[:400]
+    if not text:
+        raise claude.ClaudeError("no suggestion")
+    return text
+
+
+def estimate_hours(g: dict) -> float:
+    """The hours of focused work still needed. Raises claude.ClaudeError."""
+    done = db.q("SELECT text, COALESCE(worked,hours,0) h FROM tasks WHERE goal_id=? AND done_at IS NOT NULL AND source<>'plan' "
+                "ORDER BY done_at DESC LIMIT 20", (g["id"],))
+    out = claude.ask("You estimate the focused work still needed by a personal goal: lean, with no buffers. Answer only with "
+                     "the requested JSON.",
+                     f"Today is {config.today().isoformat()}.\nGoal: {g.get('fixed_text') or g['text']}\n"
+                     + "".join(f"- {s['text']}\n" for s in g.get("steps") or [])
+                     + f"Deadline: {g.get('deadline')}. Estimated so far: {g.get('hours')} h. Worked: {GO.used_hours(g['id'])} h, "
+                     "and the user says it is not finished yet.\n"
+                     + ("Work done:\n" + "\n".join(f"- {t['text']} ({t['h']:g} h)" for t in done) + "\n" if done else "")
+                     + "hours: how many more hours it needs.", _obj({"hours": {"type": "number"}}), timeout=120)
+    return SP.half(_num(out.get("hours"), 0.5, 500) or 5.0) or 0.5
+
+
+def link_todo(text: str, gs: list[dict]) -> dict:
+    """The planned goal a todo moves forward, with its hours; goal_id None if it belongs to none."""
+    lst = "\n".join(f"- id={g['id']} | {g['category']} | {g['name']} | {(g.get('fixed_text') or g['text'])[:120]}" for g in gs)
+    out = claude.ask("You link a todo to the goal it moves forward. Answer only with the requested JSON.",
+                     f"Goals:\n{lst}\n\nTodo: {text}\n\ngoal_id: the goal this todo moves forward, null if none (an errand "
+                     "unrelated to the goals). hours: hours of focused work the todo takes.",
+                     _obj({"goal_id": _S, "hours": {"type": "number"}}), timeout=120)
+    ok = out.get("goal_id") in {g["id"] for g in gs}
+    return {"goal_id": out["goal_id"] if ok else None, "hours": SP.half(_num(out.get("hours"), 0.5, 100) or 1.0) or 0.5}
+
+
+# ---------------------------------------------------------------- the check of "To fix"
+
+def problem(g: dict, text: str, kind: str, start, target) -> str | None:
+    """Why a corrected goal still cannot join the season (shown next to it), or None."""
+    f = g.get("fix") or {}
+    ask = bool(f.get("unit")) and kind == "tracked"
+    if not text.strip():
+        return "The goal is empty"
+    if ask and (not isinstance(start, (int, float)) or not isinstance(target, (int, float)) or target <= 0):
+        return "Enter the current and target values"
+    if ask and start == target:
+        return "Current and target are the same"
+    ds = notes.dates(text)
+    if not ds and kind != "challenge":
+        return "Deadline missing"
+    if ds and max(ds) <= config.today().isoformat():
+        return "The deadline has passed"
+    bare = notes.DATE_RE.sub("", text)
+    if not ask and kind != "checklist" and not re.search(r"\d", bare) and \
+            ("measurable" in (f.get("miss") or []) or kind in ("tracked", "challenge")):
+        return "Measure missing"
+    return None

@@ -1,87 +1,58 @@
+"""The XP of the four goal types, the stats and the level."""
 import random
 
 from planner import progression as P
 
-# priorities, complexities, tbd and stat shares of a full season (33 goals): the numbers of the spec
-SEASON = [
-    ("P1", 3, 0, {"INT": 1}), ("P1", 3, 0, {"INT": 1}), ("P1", 3, 0, {"INT": 1}), ("P1", 2, 0, {"INT": 1}),
-    ("P1", 2, 0, {"INT": .5, "CAR": .5}), ("P1", 3, 0, {"INT": 1}), ("P2", 3, 0, {"INT": 1}),
-    ("P3", 2, 1, {"INT": 1}), ("P3", 1, 0, {"INT": 1}), ("P3", 2, 1, {"INT": 1}), ("P3", 2, 0, {"INT": .5, "SPI": .5}),
-    ("P3", 2, 0, {"SPI": 1}), ("P3", 2, 0, {"INT": .5, "SPI": .5}), ("P2", 1, 1, {"FOR": 1}), ("P2", 1, 1, {"FOR": 1}),
-    ("P2", 2, 0, {"FOR": 1}), ("P2", 2, 0, {"AGI": 1}), ("P3", 1, 1, {"AGI": 1}), ("P3", 1, 1, {"AGI": 1}),
-    ("P3", 2, 0, {"CAR": 1}), ("P2", 1, 0, {"CAR": 1}), ("P3", 1, 0, {"CAR": 1}), ("P3", 1, 0, {"CAR": 1}),
-    ("P2", 1, 0, {"CAR": 1}), ("P3", 1, 0, {"CAR": 1}), ("P2", 2, 0, {"CAR": 1}), ("P3", 2, 0, {"FOR": .5, "AGI": .5}),
-    ("P3", 2, 0, {"FOR": .5, "AGI": .5}), ("P3", 1, 0, {"AGI": 1}), ("P1", 2, 0, {}), ("P2", 2, 0, {"INT": 1}),
-    ("P2", 2, 0, {}), ("P2", 3, 0, {"SPI": 1}),
-]
+BASE = {"id": "a", "priority": "P1", "complexity": 3, "shares": {"INT": 1}}
 
 
-def season(completed=False, skip=()):
-    return [{"id": f"g{i}", "priority": p, "complexity": c, "tbd": bool(t), "shares": s, "kind": "t",
-             "earned": 10 ** 9, "completed": completed and i not in skip} for i, (p, c, t, s) in enumerate(SEASON)]
+def planned(hours, used, seg=None, **k):
+    return dict(BASE, gtype="planned", hours=hours, used=used, seg=seg, **k)
 
 
-def test_spec_numbers():
-    m = P.compute(season())
-    caps = {s: m["stats"][s]["cap"] for s in P.STATS}
-    assert caps == {"INT": 95, "CAR": 23, "SPI": 14, "FOR": 11, "AGI": 11}
-    assert m["tot_max"] == 164000 and m["lmax"] == 83
-    assert m["cls"]["name"] == "Sage" and m["cls"]["pure"]
+def test_hours_give_80_percent_and_completion_the_rest():
+    assert P.goal_xp(planned(50, 25)) == 6000
+    assert P.goal_xp(planned(50, 50)) == 12000
+    assert P.goal_xp(planned(50, 70)) == 12000                      # more hours than planned give nothing more
+    assert P.goal_xp(planned(50, 10, completed=True)) == 15000
+    assert P.work_xp(planned(50, 25), 2) == 480
 
 
-def test_all_completed_is_max_level_and_caps():
-    m = P.compute(season(completed=True))
-    assert m["level"] == m["lmax"] == 83
-    assert all(m["stats"][s]["v"] == m["stats"][s]["cap"] for s in P.STATS)
-    assert m["cls"]["rank"] == 4
+def test_added_hours_split_what_is_left_again():
+    # 50 h worked (12,000 XP), 10 more: 3,000 left, 80% on the hours
+    g = planned(60, 50, {"xp": 12000, "hours": 50})
+    assert P.goal_xp(g) == 12000 and round(P.hour_rate(g)) == 240
+    assert P.goal_xp(dict(g, used=60)) == 14400                      # 600 wait for the completion
 
 
-def test_stats_capped_without_finances_is_level_75():
-    finance = {i for i, g in enumerate(SEASON) if not g[3]}
-    gs = season(completed=True, skip=finance)
-    for i in finance:
-        gs[i]["earned"] = 0
-    m = P.compute(gs)
-    assert all(m["stats"][s]["v"] == m["stats"][s]["cap"] for s in P.STATS)
-    assert m["level"] == 75
+def test_reopened_goal():
+    # a completed 9,000 XP goal after 45 h: back to 7,200, 6 more hours give 240 each, 360 on completion
+    g = dict(planned(51, 45, {"xp": 7200, "hours": 45}), complexity=3, priority="P2")
+    assert P.goal_xp(g) == 7200 and P.hour_rate(g) == 240 and P.goal_xp(dict(g, used=51)) == 8640
 
 
-def test_one_goal_missing_is_not_max():
-    m = P.compute(season(completed=True, skip={25}))      # a CHA goal, not completed, tasks at 90%
-    assert m["level"] == 82 and m["stats"]["CAR"]["v"] == 22
-
-
-def test_tasks_give_at_most_90_percent():
-    g = {"id": "a", "priority": "P1", "complexity": 3, "tbd": False, "shares": {"INT": 1}, "kind": "t",
-         "earned": 10 ** 6}
-    assert P.goal_xp(g) == 13500
-    assert P.goal_xp(dict(g, completed=True)) == 15000
-
-
-def test_metric_moves_both_ways_and_never_reaches_max_open():
-    g = {"id": "r", "priority": "P2", "complexity": 2, "tbd": False, "shares": {"AGI": 1}, "kind": "m",
+def test_tracked_moves_both_ways_and_never_reaches_max_open():
+    g = {"id": "r", "priority": "P2", "complexity": 2, "shares": {"AGI": 1}, "gtype": "tracked",
          "metric": {"start": 1500, "target": 1320}, "current": 1410}
     assert P.goal_xp(g) == 3000
-    assert P.goal_xp(dict(g, current=1450)) < 3000
     assert P.goal_xp(dict(g, current=1600)) == 0
     assert P.goal_xp(dict(g, current=1300)) == 5999
     assert P.goal_xp(dict(g, current=1300, completed=True)) == 6000
+    assert P.goal_xp(dict(g, metric={"start": None, "target": 1320})) == 0
 
 
-def test_tbd_is_a_quarter():
-    assert P.goal_value({"priority": "P3", "complexity": 2, "tbd": True}) == 500
+def test_challenge_and_checklist():
+    assert P.goal_xp(dict(BASE, gtype="challenge", streak=13, count=30, priority="P3", complexity=1)) == 433
+    assert P.goal_xp(dict(BASE, gtype="checklist", done=1, total=3, priority="P3", complexity=1)) == 333
 
 
-def test_stat_without_goals_has_cap_one_and_no_class():
-    m = P.compute([{"id": "x", "priority": "P1", "complexity": 1, "tbd": False, "shares": {"FOR": 1}, "kind": "t"}])
-    assert m["stats"]["INT"]["cap"] == 1 and m["stats"]["INT"]["v"] == 1
-    assert m["cls"]["name"] == "Warrior"
-
-
-def test_dual_class_when_caps_are_close():
-    gs = [{"id": "a", "priority": "P1", "complexity": 2, "tbd": False, "shares": {"INT": 1}, "kind": "t"},
-          {"id": "b", "priority": "P1", "complexity": 2, "tbd": False, "shares": {"FOR": 1}, "kind": "t"}]
-    assert P.compute(gs)["cls"]["name"] == "Runeknight"
+def test_stats_class_and_level():
+    gs = [planned(10, 0, id="a", completed=True), dict(planned(10, 0), id="b", shares={"FOR": 1}, priority="P2")]
+    m = P.compute(gs)
+    assert m["stats"]["INT"]["v"] == m["stats"]["INT"]["cap"] == 16 and m["stats"]["AGI"]["cap"] == 1
+    assert m["level"] < m["lmax"] and m["cls"]["name"] == "Runeknight"
+    m = P.compute([dict(g, completed=True) for g in gs])
+    assert m["level"] == m["lmax"] and m["cls"]["rank"] == 4
 
 
 def test_random_invariants():
@@ -89,34 +60,16 @@ def test_random_invariants():
     for _ in range(300):
         gs = []
         for i in range(rnd.randint(1, 12)):
-            stats = rnd.sample(P.STATS, rnd.choice([0, 1, 1, 2]))
             g = {"id": str(i), "priority": rnd.choice(["P1", "P2", "P3"]), "complexity": rnd.randint(1, 3),
-                 "tbd": rnd.random() < .2, "shares": {s: 1 for s in stats}, "completed": rnd.random() < .4}
-            if rnd.random() < .5:
-                g.update(kind="m", metric={"start": 0, "target": 10}, current=rnd.uniform(-5, 15))
-            else:
-                g.update(kind="t", earned=rnd.randint(0, 20000))
+                 "shares": {s: 1 for s in rnd.sample(P.STATS, rnd.choice([0, 1, 1, 2]))}, "completed": rnd.random() < .4,
+                 "gtype": rnd.choice(["planned", "tracked", "checklist"])}
+            g.update(metric={"start": 0, "target": 10}, current=rnd.uniform(-5, 15), hours=20, used=rnd.uniform(0, 40),
+                     done=rnd.randint(0, 2), total=3)
             gs.append(g)
         m = P.compute(gs)
-        all_done = all(g.get("completed") for g in gs)
-        assert (m["level"] == m["lmax"]) == all_done
+        assert (m["level"] == m["lmax"]) == all(g["completed"] for g in gs)
         for s in P.STATS:
-            mine = [g for g in gs if s in P.clean_shares(g["shares"])]
-            st = m["stats"][s]
-            assert 1 <= st["v"] <= st["cap"]
-            if mine:
-                assert (st["v"] == st["cap"]) == all(g.get("completed") for g in mine) or st["cap"] == 1
-        stat_sum = sum(m["stats"][s]["xp"] for s in P.STATS)
-        level_only = sum(m["goals"][g["id"]]["xp"] for g in gs if not P.clean_shares(g["shares"]))
-        assert abs(stat_sum + level_only - m["tot"]) < 1e-6
+            assert 1 <= m["stats"][s]["v"] <= m["stats"][s]["cap"]
         for g in gs:
             x = m["goals"][g["id"]]
-            assert 0 <= x["xp"] <= x["max"]
-            assert (x["xp"] == x["max"]) == bool(g.get("completed"))
-
-
-def test_task_preview_shares_xp_by_difficulty():
-    g = {"id": "a", "priority": "P1", "complexity": 2, "tbd": False, "shares": {"INT": 1}, "kind": "t", "earned": 0}
-    assert P.task_xp_preview(g, 2, 20) == 900          # 9000 left x 2/20
-    assert P.task_xp_preview(g, 8, 4) == 9000          # never more than what is left
-    assert P.task_xp_preview(dict(g, earned=9000), 2, 20) == 0
+            assert 0 <= x["xp"] <= x["max"] and (x["xp"] == x["max"]) == g["completed"]

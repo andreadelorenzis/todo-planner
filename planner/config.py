@@ -32,8 +32,6 @@ CLAUDE_ENABLED = os.environ.get("CLAUDE_ENABLED", "1").strip().lower() not in ("
 
 # scheduler (local time)
 SCHEDULER = os.environ.get("SCHEDULER", "1").strip().lower() not in ("0", "false", "no", "off")
-MONTH_PLAN_AT = os.environ.get("MONTH_PLAN_AT", "07:00")     # on the 1st of the month
-WEEK_PLAN_AT = os.environ.get("WEEK_PLAN_AT", "18:00")       # on Sunday, for the next week
 MORNING_AT = os.environ.get("MORNING_AT", "07:30")           # push with today's quests
 
 # Web Push (VAPID): keys from .env, or generated once into STATE_DIR/vapid.json

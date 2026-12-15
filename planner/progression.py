@@ -3,9 +3,11 @@
 Everything is computed from the goals and their progress: the same data always gives the same numbers.
 
 A goal, as this module takes it (a dict):
-  id, priority (P1|P2|P3), complexity (1-3), tbd (bool), shares ({stat: fraction}), kind ('t'|'m'),
-  metric ({start, target} or None), base_xp (int), earned (sum of the frozen XP of its done tasks),
-  current (current metric value), completed (bool)
+  id, priority (P1|P2|P3), complexity (1-3), shares ({stat: fraction}), completed (bool), gtype and its progress:
+  planned    hours (the estimate), used (hours worked), seg ({xp, hours} at the last change of the estimate)
+  tracked    metric ({start, target}), current: the XP follow the value, also when it gets worse
+  challenge  streak, count
+  checklist  done, total
 """
 import math
 
@@ -13,8 +15,7 @@ STATS = ("INT", "FOR", "AGI", "CAR", "SPI")
 KEY = {"INT": "INT", "FOR": "STR", "AGI": "AGI", "CAR": "CHA", "SPI": "SPI"}
 NAME = {"INT": "Intelligence", "FOR": "Strength", "AGI": "Agility", "CAR": "Charisma", "SPI": "Spirit"}
 WEIGHT = {"P1": 5, "P2": 3, "P3": 1}
-TASK_SHARE = 0.9                      # tasks give at most 90% of X; the rest is the completion bonus
-DIFFICULTIES = (1, 2, 3, 5, 8)
+HOURS_SHARE = 0.8                     # the hours of a planned goal give 80% of its XP, the completion the rest
 RANK_AT = (0.0, 0.2, 0.45, 0.75, 1.0)
 ROMAN = ("I", "II", "III", "IV", "V")
 
@@ -64,14 +65,9 @@ def clean_shares(shares) -> dict:
 
 
 def goal_value(g: dict) -> float:
-    """X = 1000 x priority weight x complexity; a quarter while the target is to be defined."""
+    """X = 1000 x priority weight x complexity: the most a goal can ever give."""
     c = min(3, max(1, int(g.get("complexity") or 2)))
-    x = 1000 * WEIGHT.get(g.get("priority"), 1) * c
-    return x * 0.25 if g.get("tbd") else float(x)
-
-
-def task_cap(g: dict) -> int:
-    return math.floor(goal_value(g) * TASK_SHARE)
+    return float(1000 * WEIGHT.get(g.get("priority"), 1) * c)
 
 
 def metric_fraction(metric: dict, current) -> float:
@@ -81,50 +77,48 @@ def metric_fraction(metric: dict, current) -> float:
     return max(0.0, min(1.0, (float(current) - a) / (b - a)))
 
 
-def is_metric(g: dict) -> bool:
-    m = g.get("metric")
-    return g.get("kind") == "m" and isinstance(m, dict) and m.get("start") is not None and m.get("target") is not None
+def hour_rate(g: dict) -> float:
+    """XP of an hour of work of a planned goal: 80% of the XP not earned yet over the hours left at the last
+    change of the estimate."""
+    seg = g.get("seg") or {}
+    h0, xp0 = float(seg.get("hours") or 0), float(seg.get("xp") or 0)
+    left = float(g.get("hours") or 0) - h0
+    return (goal_value(g) - xp0) * HOURS_SHARE / left if left > 0 else 0.0
+
+
+def planned_xp(g: dict) -> float:
+    seg = g.get("seg") or {}
+    h0, xp0 = float(seg.get("hours") or 0), min(float(seg.get("xp") or 0), goal_value(g))
+    used = float(g.get("used") or 0)
+    if used < h0:
+        return xp0 * used / h0
+    return xp0 + hour_rate(g) * min(used - h0, max(0.0, float(g.get("hours") or 0) - h0))
 
 
 def goal_xp(g: dict) -> int:
-    """XP earned by a goal, between 0 and X; X only when completed."""
+    """XP earned by a goal, between 0 and X."""
     x = goal_value(g)
     if g.get("completed"):
         return int(x)
-    if is_metric(g):
-        cur = g.get("current")
-        if cur is None:
-            cur = g["metric"]["start"]
-        xp = math.floor(x * metric_fraction(g["metric"], cur))
-        # the maximum only with the goal completed: a reached metric stops one XP short until it is marked
-        return int(min(xp, x - 1)) if x >= 1 else 0
-    earned = int(g.get("base_xp") or 0) + int(g.get("earned") or 0)
-    return max(0, min(earned, task_cap(g)))
+    t = g.get("gtype") or "planned"
+    if t == "tracked":
+        m = g.get("metric") or {}
+        if m.get("start") is None or m.get("target") is None:
+            return 0
+        # the maximum only with the goal completed: a reached value stops one XP short until it is marked
+        return int(min(math.floor(x * metric_fraction(m, g.get("current")) + 1e-6), x - 1))
+    if t == "challenge":
+        return int(x * min(1.0, (g.get("streak") or 0) / max(1, g.get("count") or 1)) + 1e-6)
+    if t == "checklist":
+        return int(x * (g.get("done") or 0) / max(1, g.get("total") or 1) + 1e-6)
+    return int(planned_xp(g) + 1e-6)
 
 
-def task_xp_preview(g: dict, difficulty: int, open_difficulty: int) -> int:
-    """XP a task of a non-metric goal gives when done: its share of the XP left by difficulty.
-
-    open_difficulty is the difficulty of the work left (at least the open tasks, this one included)."""
-    if not g or is_metric(g) or g.get("completed"):
+def work_xp(g: dict, hours: float) -> int:
+    """XP that these hours of work give now to a planned goal."""
+    if g.get("completed") or (g.get("gtype") or "planned") != "planned":
         return 0
-    left = task_cap(g) - goal_xp(g)
-    if left <= 0:
-        return 0
-    d = max(1, int(difficulty or 1))
-    rem = max(d, int(open_difficulty or 0))
-    return max(1, min(left, round_half_up(left * d / rem)))
-
-
-def metric_task_xp(g: dict, delta) -> int:
-    """XP that a metric step (e.g. +1 problem) moves now."""
-    if not g or not is_metric(g) or not delta or g.get("completed"):
-        return 0
-    cur = g.get("current")
-    if cur is None:
-        cur = g["metric"]["start"]
-    after = dict(g, current=float(cur) + float(delta))
-    return abs(goal_xp(after) - goal_xp(g))
+    return goal_xp(dict(g, used=float(g.get("used") or 0) + max(0.0, float(hours or 0)))) - goal_xp(g)
 
 
 def compute(goals: list[dict]) -> dict:

@@ -1,0 +1,198 @@
+"""The four goal types and their progress, computed from the database.
+
+planned    hours of work: generic tasks made by the algorithm (planner/season.py)
+tracked    a value entered at check-ins on fixed days (the 1st of the month, or every Monday, and the deadline)
+challenge  the same thing for N days, weeks or months, in a row or in total: one tick per period
+checklist  steps to tick, no hours
+"""
+from datetime import date, timedelta
+
+from . import config, db, progression as P, season as SP
+
+TYPES = ("planned", "tracked", "challenge", "checklist")
+
+
+def iso(d) -> str | None:
+    return d.isoformat() if d else None
+
+
+def day(s) -> date | None:
+    try:
+        return date.fromisoformat(str(s)[:10]) if s else None
+    except ValueError:
+        return None
+
+
+def closed(g: dict) -> bool:
+    return bool(g.get("completed_at") or g.get("failed_at"))
+
+
+def deadline(g: dict) -> date | None:
+    return day(g.get("deadline"))
+
+
+def began(g: dict) -> date:
+    return day(g.get("began")) or config.today()
+
+
+# ---------------------------------------------------------------- planned
+
+def used_hours(gid: str) -> float:
+    return round(db.q1("SELECT COALESCE(SUM(COALESCE(worked,hours,0)),0) s FROM tasks WHERE goal_id=? AND done_at "
+                       "IS NOT NULL", (gid,))["s"], 2)
+
+
+def left_hours(g: dict, used: float | None = None) -> float:
+    return max(0.0, round(float(g.get("hours") or 0) - (used_hours(g["id"]) if used is None else used), 2))
+
+
+# ---------------------------------------------------------------- tracked
+
+def measures(gid: str) -> list[dict]:
+    return db.q("SELECT * FROM measures WHERE goal_id=? ORDER BY at, id", (gid,))
+
+
+def metric_state(g: dict, ms: list | None = None) -> tuple[dict | None, float | None]:
+    """(metric with an effective start, current value); the start may come from the first measure."""
+    m = g.get("metric")
+    if g.get("gtype") != "tracked" or not isinstance(m, dict) or m.get("target") is None:
+        return None, None
+    ms = measures(g["id"]) if ms is None else ms
+    start = m.get("start")
+    if start is None:
+        if not ms:
+            return dict(m, start=None), None
+        start = ms[0]["value"]
+    return dict(m, start=start), (ms[-1]["value"] if ms else float(start))
+
+
+def slots(g: dict) -> list[date]:
+    """The check-in days, from the day after the goal began to its deadline included."""
+    a, b = began(g), deadline(g)
+    if not b:
+        return []
+    out, d = [], a + timedelta(days=1)
+    while d < b:
+        if d.weekday() == 0 if g.get("cadence") == "week" else d.day == 1:
+            out.append(d)
+        d += timedelta(days=1)
+    return out + [b]
+
+
+def tracked(g: dict, today: date) -> dict:
+    ms = measures(g["id"])
+    m, cur = metric_state(g, ms)
+    a, b = began(g), deadline(g)
+    ss = slots(g)
+
+    def expected(d: date) -> float | None:
+        if not m or m.get("start") is None or not b or b <= a:
+            return None
+        f = max(0.0, min(1.0, (d - a).days / (b - a).days))
+        return m["start"] + (m["target"] - m["start"]) * f
+
+    rows = []
+    for i, s in enumerate(ss):
+        nxt = ss[i + 1] if i + 1 < len(ss) else date.max
+        v = next((x["value"] for x in reversed(ms) if s <= day(x["at"]) < nxt), None)
+        st = "done" if v is not None else "todo" if s > today else "missed" if nxt <= today else "due"
+        rows.append({"day": iso(s), "value": v, "expected": expected(s), "state": st})
+    due = next((r for r in rows if r["state"] == "due"), None)
+    past = [r["state"] for r in rows if r["state"] in ("done", "missed")]
+    last = ms[-1] if ms else None
+    no_recent = past[-2:] == ["missed", "missed"]
+    ahead = None
+    if last and not no_recent and m and m["start"] is not None and m["target"] != m["start"] and b and b > a:
+        on_line = (cur - m["start"]) / (m["target"] - m["start"]) * (b - a).days
+        ahead = round(on_line - (day(last["at"]) - a).days)
+    return {"metric": m, "current": cur, "rows": rows, "due": due, "late": bool(due and due["day"] < today.isoformat()),
+            "last": {"value": last["value"], "day": last["at"][:10]} if last else None, "no_recent": no_recent,
+            "ahead": ahead, "expected": expected(today), "measures": [{"id": x["id"], "value": x["value"], "day": x["at"][:10]} for x in ms],
+            "reached": bool(last and m and m["start"] is not None and P.metric_fraction(m, cur) >= 1),
+            "next": next((r["day"] for r in rows if r["state"] in ("due", "todo")), None)}
+
+
+# ---------------------------------------------------------------- challenge
+
+def period(d: date, unit: str) -> date:
+    return d if unit == "day" else SP.monday(d) if unit == "week" else d.replace(day=1)
+
+
+def step(p: date, unit: str, n: int = 1) -> date:
+    if unit != "month":
+        return p + timedelta(days=n * (7 if unit == "week" else 1))
+    k = p.year * 12 + p.month - 1 + n
+    return date(k // 12, k % 12 + 1, 1)
+
+
+def last_day(p: date, unit: str) -> date:
+    return step(p, unit) - timedelta(days=1)
+
+
+def challenge(g: dict, today: date) -> dict:
+    """The streak starts at the first tick after the last restart. A past period without a tick waits for a decision:
+    it is ticked late, or the challenge starts over (the periods missed go in chal.lost). With chal.total the periods
+    need not be in a row: nothing is ever missed."""
+    c = g.get("chal") or {}
+    unit, count = c.get("unit") or "day", max(1, int(c.get("count") or 30))
+    at = {day(t["period"]): t["at"] for t in db.q("SELECT * FROM ticks WHERE goal_id=?", (g["id"],))}
+    lost = {day(x) for x in c.get("lost") or []}
+    now = period(today, unit)
+    due = step(now, unit, -1) if unit == "month" else now       # a month is ticked once it is over
+    floor = max(lost) if lost else None
+    ticks = sorted(p for p in at if floor is None or p > floor)
+    first = ticks[0] if ticks else None
+    y = g.get("sync") or {}
+    seen = day(y.get("seen") or y.get("at")) if g.get("source") else None       # the other app knows everything before it
+    missed, p = [], first
+    while p and (p < due or (seen and p == due and last_day(p, unit) < seen)):
+        if p not in at:
+            missed.append(p)
+        p = step(p, unit)
+    total = bool(c.get("total"))
+    if total:
+        missed = []
+    elif g.get("source"):       # a period is missed only once the other app has answered after its end
+        missed = [p for p in missed if seen and last_day(p, unit) < seen]
+    runs = []
+    for t in sorted(at):
+        if runs and not any(runs[-1]["from"] < x < t for x in lost):
+            runs[-1]["n"] += 1
+        else:
+            runs.append({"from": t, "n": 1})
+    start = first or max(due if unit != "month" else now, period(day(g.get("not_before")) or today, unit))
+    end = last_day(step(start, unit, count - 1), unit)
+    if total:
+        p = due if due not in at and due >= period(began(g), unit) else step(due, unit)
+        if seen:        # the months the other app has not given yet can all still count
+            p = period(began(g), unit)
+            while p in at or last_day(p, unit) < seen:
+                p = step(p, unit)
+        left = count - len(ticks)
+        end = last_day(step(p, unit, left - 1), unit) if left > 0 else last_day(ticks[-1], unit)
+    return {"total": total, "unit": unit, "count": count, "streak": min(count, len(ticks)), "first": first, "missed": missed, "due": due,
+            "now": now, "at": at, "lost": lost, "runs": runs, "best": max([r["n"] for r in runs], default=0), "end": end,
+            "reached": len(ticks) >= count}
+
+
+# ---------------------------------------------------------------- checklist
+
+def checks(g: dict) -> list[dict]:
+    return g.get("checks") or []
+
+
+def progress(g: dict) -> dict:
+    """The goal as the progression engine takes it."""
+    base = {"id": g["id"], "priority": g["priority"], "complexity": g["complexity"], "gtype": g.get("gtype") or "planned",
+            "shares": P.clean_shares(g.get("shares")), "completed": bool(g.get("completed_at"))}
+    t = base["gtype"]
+    if t == "tracked":
+        m, cur = metric_state(g)
+        return dict(base, metric=m, current=cur)
+    if t == "challenge":
+        c = challenge(g, config.today())
+        return dict(base, streak=c["streak"], count=c["count"])
+    if t == "checklist":
+        cs = checks(g)
+        return dict(base, done=sum(1 for c in cs if c.get("done_at")), total=len(cs))
+    return dict(base, hours=g.get("hours") or 0, used=used_hours(g["id"]), seg=g.get("seg"))

@@ -2,16 +2,14 @@
 the same day.
 
 - daily backup at BACKUP_AT
-- on the 1st of the month at MONTH_PLAN_AT: the AI prepares the month plan (a proposal): weekly milestones within
-  the hours of the season plan, recomputed from the work done
-- on Sunday at WEEK_PLAN_AT: the AI prepares the plan of the next week (a proposal), if that week is empty
-- every morning at MORNING_AT: a push with today's quests
+- after midnight: the algorithm writes the tasks of the day
+- every 15 minutes: the goals read from another app (planner/sources.py)
+- every morning at MORNING_AT: a push with today's quests and the goals that wait for a decision
 """
 import threading
 import traceback
-from datetime import timedelta
 
-from . import backup, config, db, game, push, tools
+from . import backup, config, db, game, push, sources
 
 
 def _due(at: str, key: str, stamp: str) -> bool:
@@ -28,26 +26,25 @@ def tick() -> None:
             backup.create("daily")
     if game.season() is None:
         return
-    month = today.strftime("%Y-%m")
-    if today.day == 1 and _due(config.MONTH_PLAN_AT, "job_month_plan", month):
-        db.kv_set("job_month_plan", month)
-        has = db.q1("SELECT COUNT(*) n FROM milestones WHERE month=? AND week IS NOT NULL", (month,))["n"]
-        if not has:
-            tools.start_plan_job("month", month, "", "system")
-    if today.weekday() == 6 and _due(config.WEEK_PLAN_AT, "job_week_plan", today.isoformat()):
-        db.kv_set("job_week_plan", today.isoformat())
-        nxt = game.monday(today) + timedelta(days=7)
-        has = db.q1("SELECT COUNT(*) n FROM tasks WHERE day>=? AND day<=?",
-                    (nxt.isoformat(), (nxt + timedelta(days=6)).isoformat()))["n"]
-        if not has:
-            tools.start_plan_job("week", nxt.isoformat(), "", "system")
+    game.ensure_day()
+    sources.tick()
     if _due(config.MORNING_AT, "job_morning", today.isoformat()):
         db.kv_set("job_morning", today.isoformat())
-        tasks = [t for t in game.today_view(today)["tasks"] if not t["done"]]
-        if tasks:
-            xp = sum(t["xp"] for t in tasks)
-            push.notify("Quest info", f"{len(tasks)} quests today · +{xp} XP available\n"
-                        + "\n".join(t["text"] for t in tasks[:5]), url="/", tag="morning")
+        morning(today)
+
+
+WHY = {"deadline": "deadline reached", "hours": "hours used up", "risk": "at risk", "missed": "days missed"}
+
+
+def morning(today) -> None:
+    tasks = [t for t in game.today_view(today)["tasks"] if not t["done"]]
+    n = game.notices()
+    lines = [f"{d['name']}: {WHY[d['kind']]}" for d in n["decisions"] + n["alerts"] if d["kind"] in WHY]
+    if not tasks and not lines:
+        return
+    xp = sum(max(0, t.get("xp") or 0) for t in tasks)
+    head = f"{len(tasks)} quest{'s' if len(tasks) != 1 else ''} today · +{xp} XP available"
+    push.notify("Quest info", "\n".join([head] + lines[:4] + [t["text"] for t in tasks[:5]]), url="/", tag="morning")
 
 
 def start() -> threading.Event:

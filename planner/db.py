@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS milestones(
   created_at TEXT);
 CREATE TABLE IF NOT EXISTS measures(
   id INTEGER PRIMARY KEY AUTOINCREMENT, goal_id TEXT, value REAL, at TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS ticks(
+  goal_id TEXT, period TEXT, at TEXT, PRIMARY KEY(goal_id, period));
 CREATE TABLE IF NOT EXISTS proposals(
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, source TEXT, kind TEXT, title TEXT, payload TEXT,
   rows TEXT, status TEXT, decided_at TEXT, undo TEXT, error TEXT);
@@ -43,10 +45,26 @@ CREATE TABLE IF NOT EXISTS season_plans(
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, difficulty TEXT, payload TEXT);
 """
 # columns added after the first release: (table, column, type)
-COLUMNS = [("goals", "plan", "TEXT")]
+COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
+    ("gtype", "TEXT"),          # planned | tracked | challenge | checklist
+    ("state", "TEXT"),          # active | fix (not SMART yet: waits in the "To fix" page)
+    ("failed_at", "TEXT"), ("hours", "REAL"), ("week_max", "REAL"),
+    ("seg", "TEXT"),            # {"xp", "hours"}: XP and hours already there at the last change of the estimate
+    ("fixed_text", "TEXT"),     # the corrected text, when it differs from the note
+    ("fix", "TEXT"),            # {"miss", "sugs", "n", "text", "unit", "start", "target"}: the form of "To fix"
+    ("chal", "TEXT"),           # {"unit": day|week|month, "count", "hours", "lost": [periods], "total": not in a row}
+    ("checks", "TEXT"),         # [{"text", "date", "done_at"}]: steps of a checklist, dated steps of the others
+    ("history", "TEXT"),        # [{"at", "t", "from", "to"}]
+    ("deps", "TEXT"), ("began", "TEXT"), ("not_before", "TEXT"), ("cadence", "TEXT"),
+    # deleted in the app (removed_at is set too): the same line of the note does not bring it back
+    ("deleted_at", "TEXT"),
+    ("source", "TEXT"), ("sync", "TEXT"),      # the app the progress comes from (planner/sources.py)
+    ("added_at", "TEXT"))] + [     # added in the app: it is not in the note, so an import leaves it alone
+    ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL")]
 
-JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary", "plan"}
-TABLES = {"seasons", "goals", "tasks", "milestones", "measures", "proposals", "log", "chat", "imports", "jobs",
+JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary", "plan", "seg", "fix",
+             "chal", "checks", "history", "deps", "source", "sync"}
+TABLES = {"seasons", "goals", "tasks", "milestones", "measures", "ticks", "proposals", "log", "chat", "imports", "jobs",
           "kv", "season_plans"}
 
 _lock = threading.RLock()

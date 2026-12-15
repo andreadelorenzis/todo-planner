@@ -26,7 +26,7 @@ def _clean(text: str) -> str:
     return text.strip(" .").strip()
 
 
-def _dates(text: str) -> list[str]:
+def dates(text: str) -> list[str]:
     out = []
     for d, m, y in DATE_RE.findall(text):
         try:
@@ -91,13 +91,13 @@ def parse(text: str) -> dict:
         if pm and not indented:
             goal_text = _clean(body)
             cur = {"category": category, "priority": pm.group(1), "text": goal_text, "steps": [],
-                   "dates": _dates(body), "tbd": is_tbd(goal_text), "position": len(goals)}
+                   "dates": dates(body), "tbd": is_tbd(goal_text), "position": len(goals)}
             goals.append(cur)
             continue
         if cur is not None and b:
             st = _clean(body)
             if st:
-                ds = _dates(body)
+                ds = dates(body)
                 cur["steps"].append({"text": st, "date": ds[-1] if ds else None})
             continue
         if not b:
@@ -125,7 +125,9 @@ def fingerprint(g: dict) -> str:
 
 
 def similarity(a: str, b: str) -> float:
-    return difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio()
+    """How close two goals are, whatever their deadline."""
+    a, b = (re.sub(r"\b(entro il|by)\s*(?=$|[).,])", "", DATE_RE.sub("", x).lower()).strip() for x in (a, b))
+    return difflib.SequenceMatcher(None, a, b).ratio()
 
 
 def match(parsed: list[dict], existing: list[dict]) -> tuple[dict, list[dict], list[dict]]:
