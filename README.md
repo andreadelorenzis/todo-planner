@@ -89,6 +89,12 @@ della chat; quelli di scrittura creano proposte:
 claude mcp add --transport http planner http://localhost:8095/mcp --header "Authorization: Bearer <token>"
 ```
 
+## Aggiungere un obiettivo
+
+Dalla nota (una riga nuova e poi import) o con **Add goal** in Goals: stesso controllo di To fix, stima dell'IA e
+l'obiettivo entra nel piano. Resta solo nell'app: la nota non viene modificata e gli import non lo tolgono. Se poi
+scrivi la stessa riga nella nota, diventa un obiettivo della nota.
+
 ## Eliminare un obiettivo
 
 **Delete** nella pagina dell'obiettivo e in To fix, con conferma e Undo: l'obiettivo esce dalla stagione con i suoi XP.
@@ -109,6 +115,7 @@ Tutte con `Authorization: Bearer <TODO_TOKEN>` (tranne `/api/health`):
 | `GET /api/status`, `/api/today`, `/api/week?start=`, `/api/roadmap`, `/api/goals`, `/api/goals/{id}`, `/api/notices` | viste |
 | `POST /api/tasks` `{text, day?, goal_id?, hours?}` | todo (anche da scorciatoie del telefono) |
 | `POST /api/tasks/{id}/done` `{done, hours?}`, `/link` `{goal_id, hours}`, `/suggest` | spunta, collega a un obiettivo |
+| `POST /api/goals` `{text, category, priority, type, deadline?}` | obiettivo nuovo, fuori dalla nota |
 | `PATCH/DELETE /api/goals/{id}`, `POST /api/goals/{id}/preview` | modifica, eliminazione, effetto di una modifica |
 | `POST /api/goals/{id}/measure` `{value}`, `/tick` `{period, done}`, `/check` `{index, done}`, `/deps` `{dep, on}` | valori, giorni, passi, dipendenze |
 | `POST /api/goals/{id}/complete`, `/fail`, `/restart`, `/reopen` `{hours, deadline}`, `/undo` | decisioni |

@@ -37,7 +37,7 @@ function goalsView() {
   const body = tab === "fix" ? fixView(list) : tab === "closed" ? closedView(G) : activeView(G);
   return `<div class="page"><div class="ghead"><h1 class="title hud">Season goals</h1>
     <div class="seg l">${tabs.map(([k, l]) => `<button type="button" class="hud ${tab === k ? "on" : ""}" aria-pressed="${tab === k}" data-a="gtab" data-k="${k}">${l}</button>`).join("")}</div>
-    <div class="grow"></div>${tab === "fix" && left ? `<button type="button" class="btn l primary hud" data-a="fixall" ${S.ui.fixBusy ? "disabled" : ""}>${S.ui.fixBusy === "all" ? '<span class="spin"></span>' : ""}Save all</button>` : ""}</div>
+    <div class="grow"></div>${tab === "fix" && left ? `<button type="button" class="btn l primary hud" data-a="fixall" ${S.ui.fixBusy ? "disabled" : ""}>${S.ui.fixBusy === "all" ? '<span class="spin"></span>' : ""}Save all</button>` : ""}${tab === "fix" ? "" : `<button type="button" class="btn l primary hud" data-a="gadd">Add goal</button>`}</div>
     ${body}</div>`;
 }
 
@@ -388,6 +388,16 @@ function editModal(md) {
     <div class="right"><button type="button" class="btn l" data-a="mclose">Cancel</button><button type="button" class="btn l primary hud" data-live data-a="mdsave" ${Object.keys(editBody(md)).length ? "" : "disabled"}>Save</button></div>`;
 }
 
+// ---- a new goal
+function addModal(md) {
+  const G = S.goals, cats = [...new Set([...G.active, ...G.fix, ...G.closed].map((g) => g.category))].sort(), dis = md.busy ? "disabled" : "";
+  const sel = (k, l, opts) => `<label class="lab">${l}<select class="field l" data-c="md" data-k="${k}" ${dis}>${opts.map(([a, b]) => `<option value="${esc(a)}" ${md[k] === a ? "selected" : ""}>${esc(b)}</option>`).join("")}</select></label>`;
+  return `<h2 class="hud mt">Add goal</h2><div class="farea"><textarea id="md-text" aria-label="Goal" rows="3" maxlength="400" data-autofocus data-i="md" data-k="text" ${dis}>${esc(md.text)}</textarea></div>
+    <div class="row">${sel("category", "Category", [["", "Choose"], ...cats.map((c) => [c, c])])}${sel("priority", "Priority", [["P1", "P1"], ["P2", "P2"], ["P3", "P3"]])}${sel("type", "Type", Object.entries(TYPE))}
+      <label class="lab">Deadline<input id="md-date" class="field l" style="width:170px" type="date" min="${tomorrow()}" data-i="md" data-k="date" value="${esc(md.date)}" ${dis}></label></div>${merr(md)}
+    <div class="right"><button type="button" class="btn l" data-a="mclose">Cancel</button><button type="button" class="btn l primary hud" data-live data-a="gaddok" ${md.text.trim() && md.category && !md.busy ? "" : "disabled"}>${md.busy ? '<span class="spin"></span>' : ""}Add</button></div>`;
+}
+
 // ---- reopen
 function reopenModal(md) {
   const g = md.g, plan = g.type === "planned", h = parseFloat(String(md.hours).replace(",", ".")), rest = g.max - g.keep, off = !(md.date > todayStr()) || (plan && !(h > 0));
@@ -420,7 +430,7 @@ function patchModal() {
   now.forEach((el, i) => el.replaceWith(next[i]));
 }
 
-const GMODALS = { dec: decModal, edit: editModal, reopen: reopenModal, elab: elabModal, why: whyModal };
+const GMODALS = { dec: decModal, edit: editModal, reopen: reopenModal, add: addModal, elab: elabModal, why: whyModal };
 
 // ------------------------------------------------------------------ notifications
 function decWhy(d) {
@@ -489,6 +499,15 @@ const GA = {
   mdstepx: (el) => { S.ui.modal.v.steps.splice(+el.dataset.n, 1); render(); },
   mdsave: (el) => { const md = S.ui.modal, body = editBody(md), id = md.g.id; closeThen(el, () => api("PATCH", gurl(id), body), `${body.name || md.g.name} changed`, undoGoal(id)); },
   complete: (el) => { const g = goalOf(el.dataset.id); S.ui.modal = { kind: "confirm", title: "Complete", text: g.name, ok: `Complete · +${fmtN(g.max - g.xp)} XP`, run: (btn) => change(btn, () => api("POST", gurl(g.id, "/complete")), `${g.name} completed`, undoGoal(g.id)) }; render(); },
+  gadd: () => { S.ui.modal = { kind: "add", text: "", category: "", priority: "P2", type: "planned", date: "", err: "", busy: false }; render(); },
+  gaddok: (el) => {
+    const md = S.ui.modal; let id;
+    closeThen(el, async () => {
+      md.busy = true; md.err = ""; render();
+      try { const r = await api("POST", "/api/goals", { text: md.text, category: md.category, priority: md.priority, type: md.type, deadline: md.date || null }); id = r.result.id; S.ui.gtab = "active"; S.ui.gkind = "all"; return r; }
+      catch (e) { md.busy = false; if (S.ui.modal === md) render(); throw e; }
+    }, (r) => `${r.result.name} added${r.result.warning ? " · estimated without AI" : ""}`, async () => { await api("DELETE", gurl(id)); });
+  },
   gdelete: (el) => {
     const id = el.dataset.id, f = S.screen === "goals" && S.ui.fix[id], g = f ? { name: f.orig, xp: 0 } : goalOf(id);
     S.ui.modal = { kind: "confirm", title: "Delete", danger: true, text: g.name, ok: g.xp >= 1 ? `Delete · −${fmtN(g.xp)} XP` : "Delete",

@@ -119,6 +119,39 @@ def test_deleted_goal_stays_deleted_until_its_line_changes(isolated):
     assert fid in [g["id"] for g in game.goals("fix")]
 
 
+def test_goal_added_in_the_app(isolated):
+    with pytest.raises(ValueError):
+        importer.add_goal("x", "Career", "P1", "planned", "2031-06-30")     # no season yet
+    do_import()
+    n, lmax = len(game.goals(None)), game.status()["lmax"]
+    for args, why in ((("", "Career", "P2", "planned", "2031-06-30"), "empty"), (("Leggere 12 libri", "Career", "P2", "planned"), "Deadline"),
+                      (("Pesare meno", "Career", "P2", "tracked", "2031-06-30"), "Measure"), (("a", "", "P2", "planned", "2031-06-30"), "category"),
+                      (("Leggere 12 libri entro il 01/05/2031", "Career", "P2", "planned", "2031-06-30"), "date in the text"),
+                      (("Leggere 12 libri", "Career", "P2", "planned", "2020-06-30"), "passed")):
+        with pytest.raises(ValueError, match=why):
+            importer.add_goal(*args)
+    assert len(game.goals(None)) == n
+    r = importer.add_goal("Leggere 12 libri", "Career", "P2", "planned", "2031-06-30")
+    g = game.goal(r["id"])
+    assert g["state"] == "active" and g["gtype"] == "planned" and g["deadline"] == "2031-06-30" and g["hours"] > 0
+    assert r["warning"] and game.status()["lmax"] >= lmax and game.goal_view(r["id"])["burn"]
+    with pytest.raises(ValueError, match="already"):
+        importer.add_goal("Leggere 12 libri", "Career", "P1", "planned", "2031-06-30")
+    for kind, text in (("tracked", "Arrivare a 70 kg"), ("challenge", "30 giorni di yoga"), ("checklist", "Viaggio")):
+        x = importer.add_goal(text, "Career", "P3", kind, "2031-08-30")["id"]
+        assert game.goal(x)["gtype"] == kind and game.goal_view(x)
+    pv = do_import()
+    assert not pv["removed"] and not pv["new"] and len(game.goals(None)) == n + 4
+    # a line like it is another goal; the same line takes it over
+    note, text = isolated["note"], isolated["note"].read_text(encoding="utf-8")
+    note.write_text(text.replace("### Corsa\n", "### Corsa\n\n- **[P2]** Leggere 13 libri entro il 30/06/2031\n"), encoding="utf-8")
+    assert len(importer.preview()["new"]) == 1
+    note.write_text(text.replace("### Corsa\n", "### Corsa\n\n- **[P2]** Leggere 12 libri entro il 30/06/2031\n"), encoding="utf-8")
+    assert not do_import()["new"] and game.goal(r["id"])["added_at"] is None
+    note.write_text(text, encoding="utf-8")
+    assert len(do_import()["removed"]) == 1 and len(game.goals(None)) == n + 3
+
+
 def test_new_season_carries_over_open_goals(isolated):
     do_import()
     tid = actions.add_task("x", goal_id=MASTER, hours=5)
@@ -445,6 +478,10 @@ def test_api():
         for g in game.goals(None):
             assert c.get("/api/goals/" + g["id"], headers=H).status_code == 200, g["id"]
         assert c.get("/api/goals/nope", headers=H).status_code == 404
+        new = {"text": "Leggere 12 libri", "category": "Career", "priority": "P2", "type": "planned"}
+        assert c.post("/api/goals", headers=H, json=new).status_code == 400
+        gid = c.post("/api/goals", headers=H, json={**new, "deadline": "2031-06-30"}).json()["result"]["id"]
+        assert c.delete("/api/goals/" + gid, headers=H).status_code == 200
         u = f"/api/goals/{MASTER}"
         assert c.post(u + "/preview", headers=H, json={"hours": 40}).json()["hours"] == 40
         assert c.patch(u, headers=H, json={"week_max": 12}).json()["status"]["level"] == 1 and game.goal(MASTER)["week_max"] == 12

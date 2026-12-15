@@ -35,7 +35,7 @@ def _row_from(ng: dict, est: dict, season: int, old: dict | None) -> dict:
     """The goal row the import would store: the note wins, the progress already made stays."""
     r = {"id": old["id"] if old else ng["key"], "season": season, "position": ng["position"], "category": ng["category"],
          "priority": ng["priority"], "text": ng["text"], "steps": ng["steps"], "hash": ng["hash"], "fixed_text": None,
-         "removed_at": None, "updated_at": game.now_iso(), **{k: est[k] for k in COLS}}
+         "removed_at": None, "added_at": None, "updated_at": game.now_iso(), **{k: est[k] for k in COLS}}
     if not old:
         return dict(r, began=config.today().isoformat(), history=[])
     r["began"] = old.get("began") or config.today().isoformat()
@@ -147,13 +147,18 @@ def preview() -> dict:
     skipped = []
     if not new_season:      # a goal deleted in the app stays deleted as long as its line is the same
         live = {g["text"] for g in existing}
-        dead = {g["text"] for g in db.q("SELECT text FROM goals WHERE season=? AND deleted_at IS NOT NULL", (season_new,))} - live
+        dead = {g["text"] for g in db.q("SELECT text FROM goals WHERE season=? AND deleted_at IS NOT NULL AND added_at IS NULL",
+                                          (season_new,))} - live
         skipped = [{"name": g["text"][:80], "text": "deleted in the app"} for g in parsed["goals"] if g["text"] in dead]
         parsed["goals"] = [g for g in parsed["goals"] if g["text"] not in dead]
-    pairs, _, gone = notes.match(parsed["goals"], existing)
+    # a goal added in the app is not in the note: it stays, unless the note now has the same line
+    texts = {g["text"] for g in parsed["goals"]}
+    app = [g for g in existing if g.get("added_at") and g["text"] not in texts]
+    pairs, _, gone = notes.match(parsed["goals"], [g for g in existing if g not in app])
     # the goals of this season that are over, or carried over from the last one, stay without their line
     stay = [g for g in gone if new_season or GO.closed(g)]
     gone = [g for g in gone if g not in stay]
+    stay += app
     # the AI estimates the new goals and the changed ones; the others keep what was approved or corrected
     ask = [g for g in parsed["goals"] if g["key"] not in pairs or pairs[g["key"]].get("hash") != g["hash"]]
     estimates, warning = ai.estimate_goals(ask, season_new, parsed["goals"])
@@ -166,7 +171,7 @@ def preview() -> dict:
             gone += [old] if old and not GO.closed(old) else []
             continue
         if not est:
-            row = dict(old, season=season_new, position=ng["position"], steps=ng["steps"])
+            row = dict(old, season=season_new, position=ng["position"], steps=ng["steps"], added_at=None)
             kept.add(old["id"])
         else:
             if old and est.get("guess") and old.get("gtype"):       # no AI: what was known is better than a guess
@@ -197,7 +202,7 @@ def preview() -> dict:
     effect = _effect(existing, rows)
     payload = {"sha": sha, "season": season_new, "new_season": new_season,
                # an untouched goal only moves: what the user does to it before the confirmation is not lost
-               "rows": [r if r["id"] in touched else {k: r.get(k) for k in ("id", "season", "position", "steps", "gold", "state")}
+               "rows": [r if r["id"] in touched else {k: r.get(k) for k in ("id", "season", "position", "steps", "gold", "state", "added_at")}
                         for r in rows],
                "removed": [g["id"] for g in gone]}
     with db.tx():
@@ -206,6 +211,46 @@ def preview() -> dict:
     return {"id": iid, "season": season_new, "new_season": new_season, "previous_season": season_cur,
             "new": new_items, "changed": changed_items, "removed": removed_items, "skipped": skipped,
             "effect": effect, "warning": warning, "unchanged": len(rows) - len(new_items) - len(changed_items)}
+
+
+def add_goal(text: str, category: str, priority: str, kind: str, deadline: str | None = None) -> dict:
+    """A goal written in the app: the checks of "To fix", the estimate of the AI, then it joins the season.
+    The note is never written. {"id", "name", "warning"}"""
+    season = game.season()
+    if season is None:
+        raise ValueError("No season yet: import the note first")
+    if kind not in ("planned", "tracked", "challenge", "checklist") or priority not in P.WEIGHT or not (category or "").strip():
+        raise ValueError("Choose category, priority and type")
+    text = " ".join((text or "").split())[:400].strip(" .")
+    day = game.parse_day(deadline)
+    if text and day and day.isoformat() not in notes.dates(text):
+        if notes.dates(text):
+            raise ValueError("The date in the text is not the deadline")
+        text += f" entro il {day:%d/%m/%Y}"
+    why = ai.problem({}, text, kind, None, None)
+    if why:
+        raise ValueError(why)
+    others = game.goals(None)
+    if any(g["text"].lower() == text.lower() for g in others):
+        raise ValueError("This goal is already there")
+    used, base, n = {g["id"] for g in db.q("SELECT id FROM goals")}, notes.slugify(text), 2
+    key = base
+    while key in used:
+        key, n = f"{base}-{n}", n + 1
+    g = {"key": key, "category": category.strip()[:60], "priority": priority, "text": text, "type": kind, "steps": [],
+         "dates": notes.dates(text), "tbd": False, "context": [], "position": max([x["position"] or 0 for x in others], default=-1) + 1}
+    g["hash"] = notes.fingerprint(g)
+    ests, warning = ai.estimate_goals([g], season, [{"key": x["id"], "category": x["category"], "text": x["text"]} for x in others]
+                                      + [g], fixed=True)
+    row = dict(_row_from(g, ests[key], season, None), state="active", fix=None, added_at=game.now_iso())
+    if any(x.get("gold") for x in others):
+        row["gold"] = 0
+    with db.tx():
+        db.insert("goals", row)
+        db.q("UPDATE imports SET status='expired' WHERE status='pending'")
+        game.log("goal", "added · " + row["name"])
+        game.replan()
+    return {"id": key, "name": row["name"], "warning": warning}
 
 
 def apply(import_id: int) -> dict:

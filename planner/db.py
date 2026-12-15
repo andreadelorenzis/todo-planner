@@ -57,7 +57,8 @@ COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
     ("history", "TEXT"),        # [{"at", "t", "from", "to"}]
     ("deps", "TEXT"), ("began", "TEXT"), ("not_before", "TEXT"), ("cadence", "TEXT"),
     # deleted in the app (removed_at is set too): the same line of the note does not bring it back
-    ("deleted_at", "TEXT"))] + [
+    ("deleted_at", "TEXT"),
+    ("added_at", "TEXT"))] + [     # added in the app: it is not in the note, so an import leaves it alone
     ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL")]
 
 JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary", "plan", "seg", "fix",

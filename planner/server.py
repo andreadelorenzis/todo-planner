@@ -7,6 +7,7 @@
   POST /api/tasks/{id}/done {done, hours?}          hours = the ones really worked
   POST /api/tasks/{id}/{suggest|link}               "Elabora": the AI proposes goal and hours; the user confirms
   DELETE /api/tasks/{id}                            an open todo
+  POST /api/goals {text, category, priority, type, deadline?}     a goal that is not in the note
   POST /api/goals/{id}/{complete|fail|reopen|restart|undo|measure|tick|check|deps|hours|preview}
   PATCH/DELETE /api/goals/{id}
   POST /api/fix/{id}/{suggest|draft|undo}  POST /api/fix/check {items}      the page "To fix"
@@ -245,6 +246,19 @@ class CheckIn(BaseModel):
 class DepIn(BaseModel):
     dep: str
     on: bool = True
+
+
+class NewGoalIn(BaseModel):
+    text: str
+    category: str
+    priority: str
+    type: str
+    deadline: str | None = None
+
+
+@app.post("/api/goals", dependencies=auth)
+def goal_add(body: NewGoalIn):
+    return _changed(lambda: importer.add_goal(body.text, body.category, body.priority, body.type, body.deadline))
 
 
 @app.patch("/api/goals/{goal_id}", dependencies=auth)
