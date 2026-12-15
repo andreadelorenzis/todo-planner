@@ -83,6 +83,42 @@ def test_reimport_keeps_untouched_goals_and_the_note_wins(isolated):
     assert game.goal(MASTER)["history"][-1]["to"] == "2031-03-15"
 
 
+def test_deleted_goal_stays_deleted_until_its_line_changes(isolated):
+    do_import()
+    pend = importer.preview()
+    n, lmax = len(game.goals(None)), game.status()["lmax"]
+    done, todo = actions.add_task("a", goal_id=MASTER, hours=5), actions.add_task("b", goal_id=MASTER, hours=2)
+    actions.set_task_done(done, True)
+    tot = game.status()["tot"]
+    other = "ottenere-certificazione-cloud"
+    actions.set_dep(other, MASTER, True)
+    actions.delete(MASTER)
+    assert len(game.goals(None)) == n - 1 and game.status()["lmax"] < lmax and game.status()["tot"] < tot
+    assert not db.q("SELECT id FROM tasks WHERE goal_id=? AND done_at IS NULL", (MASTER,))
+    assert db.get("tasks", todo)["goal_id"] is None
+    assert game.goal_view(other)["depends"] == []
+    game.today_view(), game.week_view(config.today()), game.roadmap_view()
+    with pytest.raises(KeyError):
+        actions.delete(MASTER)
+    with pytest.raises(importer.ImportError_):
+        importer.apply(pend["id"])
+    actions.undo_goal(MASTER)
+    assert game.status()["tot"] == tot and db.get("tasks", todo)["hours"] == 2 and len(game.goals(None)) == n
+    assert [x["id"] for x in game.goal_view(other)["depends"]] == [MASTER]
+    actions.delete(MASTER)
+    pv = do_import()
+    assert not pv["new"] and not pv["removed"] and len(game.goals(None)) == n - 1
+    assert any(s["text"] == "deleted in the app" for s in pv["skipped"])
+    note = isolated["note"]
+    note.write_text(note.read_text(encoding="utf-8").replace("entro il 28/02/2031", "entro il 15/03/2031"), encoding="utf-8")
+    assert len(do_import()["new"]) == 1 and len(game.goals(None)) == n
+    fid = game.goals("fix")[0]["id"]
+    actions.delete(fid)
+    assert fid not in [g["id"] for g in game.goals("fix")]
+    actions.undo_goal(fid)
+    assert fid in [g["id"] for g in game.goals("fix")]
+
+
 def test_new_season_carries_over_open_goals(isolated):
     do_import()
     tid = actions.add_task("x", goal_id=MASTER, hours=5)
@@ -416,6 +452,9 @@ def test_api():
         assert c.post(u + "/complete", headers=H).json()["status"]["tot"] == 10000
         assert c.post(u + "/hours", headers=H).status_code == 503            # no AI in the tests
         assert c.post(u + "/reopen", headers=H, json={"hours": 3}).status_code == 200
+        assert c.delete(u, headers=H).status_code == 200 and c.get(u, headers=H).status_code == 404
+        assert c.delete(u, headers=H).status_code == 404
+        assert c.post(u + "/undo", headers=H).status_code == 200 and c.get(u, headers=H).status_code == 200
         assert c.post("/api/notices/read", headers=H).status_code == 200
         assert c.get("/").status_code == 200
 

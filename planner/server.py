@@ -7,7 +7,8 @@
   POST /api/tasks/{id}/done {done, hours?}          hours = the ones really worked
   POST /api/tasks/{id}/{suggest|link}               "Elabora": the AI proposes goal and hours; the user confirms
   DELETE /api/tasks/{id}                            an open todo
-  POST /api/goals/{id}/{complete|fail|reopen|restart|undo|measure|tick|check|deps|hours|preview}  PATCH /api/goals/{id}
+  POST /api/goals/{id}/{complete|fail|reopen|restart|undo|measure|tick|check|deps|hours|preview}
+  PATCH/DELETE /api/goals/{id}
   POST /api/fix/{id}/{suggest|draft|undo}  POST /api/fix/check {items}      the page "To fix"
   GET/POST /api/difficulty {mode}                   the modes with their P1 date; choosing one makes the plan again
   GET  /api/note  POST /api/import/preview  POST /api/import/{id}/apply {confirm}  POST /api/import/{id}/cancel
@@ -249,6 +250,11 @@ class DepIn(BaseModel):
 @app.patch("/api/goals/{goal_id}", dependencies=auth)
 def goal_edit(goal_id: str, body: GoalIn):
     return _changed(lambda: actions.edit(goal_id, body.model_dump(exclude_unset=True)))
+
+
+@app.delete("/api/goals/{goal_id}", dependencies=auth)
+def goal_delete(goal_id: str):
+    return _changed(lambda: actions.delete(goal_id))
 
 
 @app.post("/api/goals/{goal_id}/preview", dependencies=auth)

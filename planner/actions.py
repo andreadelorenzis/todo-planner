@@ -22,6 +22,9 @@ def undo_goal(goal_id: str) -> None:
         for t in u["ticks"]:
             db.insert("ticks", t)
         db.q("DELETE FROM kv WHERE key='undo_goal'")
+        for t in u.get("todos") or []:
+            if db.get("tasks", t["id"]):
+                db.update("tasks", t["id"], {"goal_id": goal_id, "hours": t["hours"]})
         log("goal", f"undone · {u['goal']['name']}")
         replan()
 
@@ -160,6 +163,21 @@ def fail(goal_id: str) -> None:
     db.update("goals", goal_id, {"failed_at": now_iso(), "completed_at": None, "history": _hist(g, ("failed", None, None))})
     log("goal", "failed · " + g["name"])
     replan()
+
+
+def delete(goal_id: str) -> None:
+    """The goal leaves the season with its XP. The note is not written: an import skips the same line from now on."""
+    g, now = need(goal_id), now_iso()
+    with db.tx():
+        _remember(g)
+        todos = db.q("SELECT id, hours FROM tasks WHERE goal_id=? AND done_at IS NULL AND source<>'plan'", (goal_id,))
+        db.kv_set("undo_goal", dict(db.kv_get("undo_goal"), todos=todos))
+        for t in todos:         # the user's own todos stay, without the goal
+            db.update("tasks", t["id"], {"goal_id": None, "hours": None})
+        db.update("goals", goal_id, {"removed_at": now, "deleted_at": now})
+        db.q("UPDATE imports SET status='expired' WHERE status='pending'")      # its preview still has the goal
+        log("goal", "deleted · " + g["name"])
+        replan()
 
 
 def _seg(g: dict) -> dict:

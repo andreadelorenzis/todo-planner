@@ -95,7 +95,7 @@ function fixView(list) {
         ${ask ? `<div class="row">${fld("start", "Current")}${fld("target", "Target")}</div>` : ""}
         ${g.err ? `<div class="err" role="alert">${esc(g.err)}</div>` : ""}
         <div class="row end"><label class="lab in">Type<select class="field l" data-c="fixtype" data-id="${id}">${Object.entries(TYPE).map(([k, l]) => `<option value="${k}" ${g.type === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-          <div class="grow"></div><button type="button" class="btn l primary hud" data-a="fixcheck" data-id="${id}" ${busy}>${S.ui.fixBusy === g.id ? '<span class="spin"></span>' : ""}Check</button></div></div></section>`;
+          <div class="grow"></div><button type="button" class="btn l danger" data-a="gdelete" data-id="${id}" ${busy}>Delete</button><button type="button" class="btn l primary hud" data-a="fixcheck" data-id="${id}" ${busy}>${S.ui.fixBusy === g.id ? '<span class="spin"></span>' : ""}Check</button></div></div></section>`;
   };
   return `<div class="fixs">${why}${list.map(card).join("") || `<div class="empty">Nothing to fix.</div>`}</div>`;
 }
@@ -171,7 +171,7 @@ function goalPage() {
       <button type="button" class="btn l" data-a="goal" data-id="${esc(nav(-1))}" aria-label="Previous goal" ${nav(-1) ? "" : "disabled"}>‹</button><button type="button" class="btn l" data-a="goal" data-id="${esc(nav(1))}" aria-label="Next goal" ${nav(1) ? "" : "disabled"}>›</button></div>
     <div class="gtop"><div class="gtt"><div class="gh">${bs.join("")}</div><h1 class="title hud">${esc(g.name)}</h1><div class="gdesc">${esc(g.text)}</div></div>
       <div class="row">${closed ? `<button type="button" class="btn l" data-a="reopen" data-id="${esc(g.id)}">Reopen</button>`
-        : `${t === "tracked" ? `<button type="button" class="btn l primary hud" data-a="measure" data-id="${esc(g.id)}">Update value</button>` : ""}<button type="button" class="btn l" data-a="edit" data-id="${esc(g.id)}">Edit</button><button type="button" class="btn l" data-a="complete" data-id="${esc(g.id)}">Complete</button>`}</div></div>
+        : `${t === "tracked" ? `<button type="button" class="btn l primary hud" data-a="measure" data-id="${esc(g.id)}">Update value</button>` : ""}<button type="button" class="btn l" data-a="edit" data-id="${esc(g.id)}">Edit</button><button type="button" class="btn l" data-a="complete" data-id="${esc(g.id)}">Complete</button>`}<button type="button" class="btn l danger" data-a="gdelete" data-id="${esc(g.id)}">Delete</button></div></div>
     <div class="kpis">${ks}</div>${chart}<div class="lists">${goalLists(g, closed)}</div></div>`;
 }
 
@@ -184,7 +184,7 @@ const chartW = () => { const m = document.querySelector("main.mainc"); const w =
 
 function burnChart(g) {
   const b = g.burn, W = chartW(), H = 320, L = 52, R = W - 14, T = 16, B = H - 34, closed = g.done || g.failed, today = todayStr();
-  const last = [g.deadline, closed ? b.real[b.real.length - 1][0] : today, b.fore.length ? b.fore[b.fore.length - 1][0] : null].filter(Boolean).sort().pop();
+  const last = [g.deadline, closed ? b.real[b.real.length - 1][0] : today].filter(Boolean).sort().pop();
   const days = Math.max(1, daysBetween(b.start, last)), top = Math.max(b.top, 1);
   const X = (d) => L + (R - L) * Math.max(0, Math.min(days, daysBetween(b.start, d))) / days, Y = (h) => B - (B - T) * h / top;
   const pts = (a) => a.map(([d, h]) => `${X(d).toFixed(1)},${Y(h).toFixed(1)}`).join(" ");
@@ -199,9 +199,8 @@ function burnChart(g) {
   if (g.deadline) out += `<polyline points="${pts([[b.start, b.total], [g.deadline, 0]])}" class="ideal"/>`;
   if (!closed) out += `<line x1="${X(today)}" x2="${X(today)}" y1="${T}" y2="${B}" class="nowl"/>`;
   out += `<polygon points="${X(real[0][0])},${B} ${pts(real)} ${X(e[0])},${B}" class="area"/>`;
-  if (b.fore.length) out += `<polyline points="${pts(b.fore)}" class="fore"/>`;
   out += `<polyline points="${pts(real)}" class="real"/><circle cx="${X(e[0])}" cy="${Y(e[1])}" r="5" fill="#fff"/>`;
-  return section("Hours left", `<div class="legs">${legend([["Hours left", "l-real"], ["Ideal pace", "l-ideal"]].concat(b.fore.length ? [["Forecast", "l-fore"]] : []))}</div>`,
+  return section("Hours left", `<div class="legs">${legend([["Hours left", "l-real"], ["Ideal pace", "l-ideal"]])}</div>`,
     `<svg class="svgc" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Hours left: ${num1(e[1])} of ${num1(g.hours)}">${out}</svg>`);
 }
 
@@ -490,6 +489,12 @@ const GA = {
   mdstepx: (el) => { S.ui.modal.v.steps.splice(+el.dataset.n, 1); render(); },
   mdsave: (el) => { const md = S.ui.modal, body = editBody(md), id = md.g.id; closeThen(el, () => api("PATCH", gurl(id), body), `${body.name || md.g.name} changed`, undoGoal(id)); },
   complete: (el) => { const g = goalOf(el.dataset.id); S.ui.modal = { kind: "confirm", title: "Complete", text: g.name, ok: `Complete · +${fmtN(g.max - g.xp)} XP`, run: (btn) => change(btn, () => api("POST", gurl(g.id, "/complete")), `${g.name} completed`, undoGoal(g.id)) }; render(); },
+  gdelete: (el) => {
+    const id = el.dataset.id, f = S.screen === "goals" && S.ui.fix[id], g = f ? { name: f.orig, xp: 0 } : goalOf(id);
+    S.ui.modal = { kind: "confirm", title: "Delete", danger: true, text: g.name, ok: g.xp >= 1 ? `Delete · −${fmtN(g.xp)} XP` : "Delete",
+      run: (btn) => change(btn, async () => { await api("DELETE", gurl(id)); if (S.screen === "goal") { S.screen = "goals"; ls.setItem("sys-screen", "goals"); } }, `${g.name.length > 60 ? g.name.slice(0, 60) + "…" : g.name} deleted`, undoGoal(id)) };
+    render();
+  },
   reopen: (el) => { const g = goalOf(el.dataset.id); S.ui.modal = { kind: "reopen", g, hours: g.type === "planned" && g.hours > g.used ? num1(g.hours - g.used) : "", date: g.deadline > todayStr() ? g.deadline : "" }; render(); },
   reok: (el) => { const md = S.ui.modal, id = md.g.id, h = parseFloat(String(md.hours).replace(",", ".")); if (S.screen === "goals") S.ui.gtab = "active"; closeThen(el, () => api("POST", gurl(id, "/reopen"), { deadline: md.date, ...(h > 0 ? { hours: h } : {}) }), `${md.g.name} reopened`, undoGoal(id)); },
   measure: (el) => guard(async () => {
@@ -508,7 +513,7 @@ const GA = {
   elabok: (el) => { const md = S.ui.modal; closeThen(el, () => api("POST", `/api/tasks/${md.id}/link`, { goal_id: md.goal, hours: parseFloat(String(md.hours).replace(",", ".")) })); },
 };
 
-// a first date for "Reschedule": the forecast when there is one, else a month from now
+// a first date for "Reschedule": the expected end when there is one, else a month from now
 function suggestDate(md) {
   const e = md.d.expected || md.g.expected, t = tomorrow();
   return e && e >= t ? e : iso(addDays(pday(todayStr()), 30));

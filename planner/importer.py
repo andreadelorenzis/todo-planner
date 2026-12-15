@@ -144,6 +144,12 @@ def preview() -> dict:
     if new_season:      # the open goals whose deadline is in the new year go on, with their progress
         existing = [dict(g, season=season_new) for g in existing if not GO.closed(g) and (g.get("state") or "active") == "active"
                     and (g.get("deadline") or "") >= f"{season_new}-01-01"]
+    skipped = []
+    if not new_season:      # a goal deleted in the app stays deleted as long as its line is the same
+        live = {g["text"] for g in existing}
+        dead = {g["text"] for g in db.q("SELECT text FROM goals WHERE season=? AND deleted_at IS NOT NULL", (season_new,))} - live
+        skipped = [{"name": g["text"][:80], "text": "deleted in the app"} for g in parsed["goals"] if g["text"] in dead]
+        parsed["goals"] = [g for g in parsed["goals"] if g["text"] not in dead]
     pairs, _, gone = notes.match(parsed["goals"], existing)
     # the goals of this season that are over, or carried over from the last one, stay without their line
     stay = [g for g in gone if new_season or GO.closed(g)]
@@ -151,7 +157,7 @@ def preview() -> dict:
     # the AI estimates the new goals and the changed ones; the others keep what was approved or corrected
     ask = [g for g in parsed["goals"] if g["key"] not in pairs or pairs[g["key"]].get("hash") != g["hash"]]
     estimates, warning = ai.estimate_goals(ask, season_new, parsed["goals"])
-    rows, kept, key_to_id, new_items, changed_items, skipped = [], set(), {}, [], [], []
+    rows, kept, key_to_id, new_items, changed_items = [], set(), {}, [], []
     used_ids = {g["id"] for g in db.q("SELECT id FROM goals")}
     for ng in parsed["goals"]:
         old, est = pairs.get(ng["key"]), estimates.get(ng["key"])

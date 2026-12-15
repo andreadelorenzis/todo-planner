@@ -580,8 +580,8 @@ def fix_view(g: dict) -> dict:
             "start": f.get("start"), "target": f.get("target")}
 
 
-def _burn(g: dict, inp: dict, i: dict, pl: dict) -> dict:
-    """The burn-down of a planned goal: hours left day by day, and the forecast."""
+def _burn(g: dict, inp: dict) -> dict:
+    """The burn-down of a planned goal: hours left day by day."""
     today = config.today()
     end = min(today, parse_day(g.get("completed_at") or g.get("failed_at")) or today)
     done, jumps = {}, {}
@@ -603,16 +603,7 @@ def _burn(g: dict, inp: dict, i: dict, pl: dict) -> dict:
     if g.get("completed_at"):
         left = 0.0
     real.append([end.isoformat(), round(left, 2)])
-    fore, rem = [], left
-    if i.get("end") and i.get("kind") == "work":
-        fore = [[today.isoformat(), round(left, 2)]]
-        for w in sorted(pl["weeks"]):
-            h = pl["weeks"][w].get(g["id"], 0)
-            if h:
-                rem = max(0.0, rem - h)
-                fore.append([min(SP.sunday(parse_day(w)), i["end"]).isoformat(), round(rem, 2)])
-        fore[-1] = [i["end"].isoformat(), 0]
-    return {"start": a.isoformat(), "total": round(total, 2), "top": max(x[1] for x in real), "real": real, "fore": fore}
+    return {"start": a.isoformat(), "total": round(total, 2), "top": max(x[1] for x in real), "real": real}
 
 
 def goal_view(goal_id: str) -> dict:
@@ -633,7 +624,7 @@ def goal_view(goal_id: str) -> dict:
            "depends": [link(by_id[d]) for d in g.get("deps") or [] if d in by_id],
            "unlocks": [link(x) for x in by_id.values() if goal_id in (x.get("deps") or [])]}
     if r["type"] == "planned":
-        out["burn"] = _burn(g, GO.progress(g), i, pl)
+        out["burn"] = _burn(g, GO.progress(g))
         out["next"] = [{"day": t["day"], "text": t["text"], "hours": t["hours"]} for t in tasks_between(today, SP.sunday(today))
                        if t["goal_id"] == goal_id and not t["done_at"]][:5]
     elif r["type"] == "tracked":

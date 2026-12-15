@@ -748,7 +748,7 @@ function overlays() {
     } else if (md.kind === "confirm") {
       out += `<div class="modal" data-a="mclose" data-self="1"><div class="win dialog" role="dialog" aria-modal="true" aria-label="${esc(md.title)}">
         <span class="dt hud">[ ${esc(md.title)} ]</span><p>${esc(md.text)}</p>
-        <div class="right"><button type="button" class="btn" data-a="mclose">Cancel</button><button type="button" class="btn primary hud" data-a="mok">${esc(md.ok || "Confirm")}</button></div></div></div>`;
+        <div class="right"><button type="button" class="btn" data-a="mclose">Cancel</button><button type="button" class="btn ${md.danger ? "danger" : "primary"} hud" data-a="mok">${esc(md.ok || "Confirm")}</button></div></div></div>`;
     } else if (GMODALS[md.kind]) out += `<div class="modal top" data-a="mclose" data-self="1"><div class="win dlg" role="dialog" aria-modal="true" aria-label="${esc(md.d ? md.d.name : "Goal")}">${GMODALS[md.kind](md)}</div></div>`;
   }
   if (S.ui.diffOpen) out += diffView();

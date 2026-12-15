@@ -55,7 +55,9 @@ COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
     ("chal", "TEXT"),           # {"unit": day|week|month, "count", "hours", "lost": [periods]}
     ("checks", "TEXT"),         # [{"text", "date", "done_at"}]: steps of a checklist, dated steps of the others
     ("history", "TEXT"),        # [{"at", "t", "from", "to"}]
-    ("deps", "TEXT"), ("began", "TEXT"), ("not_before", "TEXT"), ("cadence", "TEXT"))] + [
+    ("deps", "TEXT"), ("began", "TEXT"), ("not_before", "TEXT"), ("cadence", "TEXT"),
+    # deleted in the app (removed_at is set too): the same line of the note does not bring it back
+    ("deleted_at", "TEXT"))] + [
     ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL")]
 
 JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary", "plan", "seg", "fix",
