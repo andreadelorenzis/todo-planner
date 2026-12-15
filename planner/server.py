@@ -522,4 +522,12 @@ def index():
     return FileResponse(config.WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/", StaticFiles(directory=config.WEB_DIR), name="web")
+class Web(StaticFiles):
+    """The browser asks each time whether a file changed: an old script would not match the API."""
+    def file_response(self, *args, **kwargs):
+        r = super().file_response(*args, **kwargs)
+        r.headers["Cache-Control"] = "no-cache"
+        return r
+
+
+app.mount("/", Web(directory=config.WEB_DIR), name="web")

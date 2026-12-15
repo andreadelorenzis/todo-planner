@@ -457,6 +457,7 @@ def test_api():
         assert c.post(u + "/undo", headers=H).status_code == 200 and c.get(u, headers=H).status_code == 200
         assert c.post("/api/notices/read", headers=H).status_code == 200
         assert c.get("/").status_code == 200
+        assert all(c.get(f).headers["cache-control"] == "no-cache" for f in ("/app.js", "/goals.js", "/sw.js"))
 
 
 def test_mcp_lists_and_calls_tools():
