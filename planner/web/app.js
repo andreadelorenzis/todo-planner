@@ -607,8 +607,9 @@ function statusView() {
     <span class="sval hud"><span class="${fl(s.id)}">${s.v}</span> <small>/ ${s.cap}</small></span></div>`).join("");
   let cls = "";
   if (c) {
-    const why = c.pure ? `Pure class · ${c.keys[0]} cap ${c.caps[c.keys[0]]}${Object.keys(c.caps)[1] ? ` ≥ 2 × ${Object.keys(c.caps)[1]} cap ${Object.values(c.caps)[1]}` : ""}`
-      : `Dual class · ${c.keys.map((k) => `${k} cap ${c.caps[k]}`).join(" + ")}`;
+    const [k1, k2] = Object.keys(c.caps);
+    const why = c.pure ? `Main stat: ${k1}${k2 ? ` (max ${c.caps[k1]}, at least double ${k2}, max ${c.caps[k2]})` : ""}`
+      : `Main stats: ${k1} and ${k2} (max ${c.caps[k1]} and ${c.caps[k2]}, less than double)`;
     const next = c.rank < 4 ? `Rank ${ROMAN[c.rank + 1]} · ${c.ranks[c.rank + 1]} at ${RANK_AT[c.rank + 1]}% · now ${(c.f * 100).toFixed(1)}%` : "Max rank";
     cls = `<section class="win box"><span class="boxt hud">[ Class ]</span><div class="clsname hud">${esc(c.name)}</div>
       <div style="font-size:13px;color:var(--muted2)">${why}</div>
