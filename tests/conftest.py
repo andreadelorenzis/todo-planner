@@ -11,11 +11,12 @@ FIXTURE = Path(__file__).parent / "fixtures" / "goals.md"
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    """No real Claude, no scheduler; database, backups and note in a temporary folder; a fixed 'now'."""
+    """No real AI, no scheduler; database, backups and note in a temporary folder; a fixed 'now'."""
     db.close()
     note = tmp_path / "goals.md"
     shutil.copy(FIXTURE, note)
     monkeypatch.setattr(config, "CLAUDE_ENABLED", False)
+    monkeypatch.setattr(config, "AI_PROVIDER", "claude")
     monkeypatch.setattr(config, "SCHEDULER", False)
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "goals.db")

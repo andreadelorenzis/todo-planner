@@ -1,4 +1,4 @@
-"""What the AI is asked (through claude.ask), only when the user starts it, with deterministic fallbacks:
+"""What the AI is asked (through llm.ask), only when the user starts it, with deterministic fallbacks:
 
 - estimate_goals: type, value, hours, weekly maximum, metric, steps, dependencies of the goals of the note (at the
   import, and when the user fixes a goal that was not measurable or time-bound)
@@ -11,7 +11,7 @@ The plan of the season costs nothing: it is the algorithm of planner/season.py.
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from . import claude, config, db, goals as GO, notes, progression as P, season as SP
+from . import llm, config, db, goals as GO, notes, progression as P, season as SP
 
 ESTIMATE_SYSTEM = """You set up the goals of a personal goal planner with an RPG progression system.
 Write names, steps and suggestions in the same language as the goals' text (English goals: English; Italian goals: Italian).
@@ -83,7 +83,7 @@ ESTIMATE_SCHEMA = _obj({"goals": {"type": "array", "items": _obj({
     "hours": _N, "week_max": _N,
     "metric": _or_null(_obj({"start": _N, "target": {"type": "number"}, "unit": {"type": "string"},
                              "fmt": {"type": "string", "enum": ["n", "eur", "time"]}})),
-    "cadence": {"type": ["string", "null"], "enum": ["week", "month", None]},
+    "cadence": _or_null({"type": "string", "enum": ["week", "month"]}),
     "challenge": _or_null(_obj({"unit": {"type": "string", "enum": ["day", "week", "month"]},
                                 "count": {"type": "integer"}, "hours_week": {"type": "number"}})),
     "steps": {"type": "array", "items": {"type": "string"}},
@@ -187,11 +187,11 @@ def _estimate(gs: list[dict], year: int, others: list[dict], fixed: bool) -> tup
     keys = {g["key"] for g in others}
     got, why = {}, None
     try:
-        out = claude.ask(ESTIMATE_SYSTEM, prompt, ESTIMATE_SCHEMA)
+        out = llm.ask(ESTIMATE_SYSTEM, prompt, ESTIMATE_SCHEMA)
         got = {e["key"]: e for e in out.get("goals") or [] if isinstance(e, dict) and e.get("key")}
         missing = sum(1 for g in gs if g["key"] not in got)
         why = f"{missing} goals estimated without AI" if missing else None
-    except claude.ClaudeError as e:
+    except llm.AIError as e:
         why = f"AI not available: {e}"
     out = {}
     for g in gs:
@@ -279,8 +279,8 @@ def fallback_text(g: dict, year: int) -> str:
 # ---------------------------------------------------------------- the other questions
 
 def suggest(g: dict, year: int, seen: list[str]) -> str:
-    """Another wording of a goal of "To fix". Raises claude.ClaudeError."""
-    out = claude.ask("You rewrite personal goals so that they are measurable and time-bound: a number or a clear result, "
+    """Another wording of a goal of "To fix". Raises llm.AIError."""
+    out = llm.ask("You rewrite personal goals so that they are measurable and time-bound: a number or a clear result, "
                      "and a deadline written dd/mm/yyyy. One sentence, in the language of the goal, close to what the user "
                      "meant, with a realistic target. Answer only with the requested JSON.",
                      f"Today is {config.today().isoformat()}; the season ends on {SP.season_end(year).isoformat()}.\n"
@@ -291,15 +291,15 @@ def suggest(g: dict, year: int, seen: list[str]) -> str:
                      _obj({"text": {"type": "string"}}), timeout=120)
     text = str(out.get("text") or "").strip()[:400]
     if not text:
-        raise claude.ClaudeError("no suggestion")
+        raise llm.AIError("no suggestion")
     return text
 
 
 def estimate_hours(g: dict) -> float:
-    """The hours of focused work still needed. Raises claude.ClaudeError."""
+    """The hours of focused work still needed. Raises llm.AIError."""
     done = db.q("SELECT text, COALESCE(worked,hours,0) h FROM tasks WHERE goal_id=? AND done_at IS NOT NULL AND source<>'plan' "
                 "ORDER BY done_at DESC LIMIT 20", (g["id"],))
-    out = claude.ask("You estimate the focused work still needed by a personal goal: lean, with no buffers. Answer only with "
+    out = llm.ask("You estimate the focused work still needed by a personal goal: lean, with no buffers. Answer only with "
                      "the requested JSON.",
                      f"Today is {config.today().isoformat()}.\nGoal: {g.get('fixed_text') or g['text']}\n"
                      + "".join(f"- {s['text']}\n" for s in g.get("steps") or [])
@@ -313,7 +313,7 @@ def estimate_hours(g: dict) -> float:
 def link_todo(text: str, gs: list[dict]) -> dict:
     """The planned goal a todo moves forward, with its hours; goal_id None if it belongs to none."""
     lst = "\n".join(f"- id={g['id']} | {g['category']} | {g['name']} | {(g.get('fixed_text') or g['text'])[:120]}" for g in gs)
-    out = claude.ask("You link a todo to the goal it moves forward. Answer only with the requested JSON.",
+    out = llm.ask("You link a todo to the goal it moves forward. Answer only with the requested JSON.",
                      f"Goals:\n{lst}\n\nTodo: {text}\n\ngoal_id: the goal this todo moves forward, null if none (an errand "
                      "unrelated to the goals). hours: hours of focused work the todo takes.",
                      _obj({"goal_id": _S, "hours": {"type": "number"}}), timeout=120)

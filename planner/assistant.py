@@ -1,9 +1,9 @@
-"""The floating assistant: a chat with Claude that reads the planner through tools and changes it only through
-proposals. Claude Code is used as a plain model: the tools are described in the system prompt and the answer is
-forced by --json-schema into {"text", "tool_calls"}; the loop runs the tools and asks again."""
+"""The floating assistant: a chat with the AI that reads the planner through tools and changes it only through
+proposals. The AI is used as a plain model: the tools are described in the system prompt and the answer is
+forced by a JSON schema into {"text", "tool_calls"}; the loop runs the tools and asks again."""
 import json
 
-from . import claude, config, db, game, tools
+from . import llm, config, db, game, tools
 
 MAX_STEPS = 6
 HISTORY = 30
@@ -35,7 +35,7 @@ ENVELOPE = {"type": "object", "required": ["text", "tool_calls"], "additionalPro
     "tool_calls": {"type": "array", "items": {
         "type": "object", "required": ["name", "arguments"], "additionalProperties": False, "properties": {
             "name": {"type": "string", "enum": [t["name"] for t in tools.TOOLS]},
-            "arguments": {"type": "object"}}}}}}
+            "arguments": {"type": "string", "description": "the arguments: a JSON object, as text"}}}}}}
 
 
 def history(limit: int = 60) -> list[dict]:
@@ -70,12 +70,22 @@ def _transcript(msgs: list[dict]) -> str:
             + "\n\nContinue with your next turn.")
 
 
+def _args(x) -> dict:
+    """The arguments of a tool call: a JSON object, or its text."""
+    if isinstance(x, str):
+        try:
+            x = json.loads(x or "{}")
+        except ValueError:
+            x = None
+    return x if isinstance(x, dict) else {}
+
+
 def send(text: str) -> dict:
     """One user message: runs the tool loop; returns the new messages and the proposals created."""
     text = (text or "").strip()
     if not text:
         raise ValueError("messaggio vuoto")
-    why = claude.available()
+    why = llm.available()
     first = _add("user", {"text": text[:4000]})
     if why:
         _add("assistant", {"text": f"The assistant is not available: {why}.", "error": True})
@@ -85,11 +95,12 @@ def send(text: str) -> dict:
     for _ in range(MAX_STEPS):
         msgs = [m for m in history(HISTORY)]
         try:
-            out = claude.ask(system, _transcript(msgs), ENVELOPE)
-        except claude.ClaudeError as e:
+            out = llm.ask(system, _transcript(msgs), ENVELOPE)
+        except llm.AIError as e:
             _add("assistant", {"text": f"I could not answer: {e}", "error": True})
             break
         calls = [c for c in out.get("tool_calls") or [] if isinstance(c, dict) and c.get("name")]
+        calls = [dict(c, arguments=_args(c.get("arguments"))) for c in calls]
         _add("assistant", {"text": (out.get("text") or "").strip(), "calls": calls})
         if not calls:
             break

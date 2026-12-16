@@ -8,7 +8,7 @@ aperti del vecchio file vengono importati una volta come todo di oggi.
 ## Avvio (Docker, sul PC)
 
 ```sh
-cp .env.example .env      # TODO_TOKEN, VAULT_DIR, PLAYER_NAME, CLAUDE_CODE_OAUTH_TOKEN
+cp .env.example .env      # TODO_TOKEN, VAULT_DIR, PLAYER_NAME, AI_PROVIDER con la sua chiave
 docker compose up -d --build
 ```
 
@@ -65,7 +65,8 @@ nome dell'obiettivo e le ore), le milestone settimanali e la fine prevista di og
   data, fallito). Le decisioni in sospeso e gli avvisi sono nella campanella.
 - **Challenge**: i giorni si spuntano anche dopo, dalla pagina dell'obiettivo; Start over ricomincia la serie.
 
-L'IA si usa solo per import, Check e nuovo suggerimento in To fix, Elabora, "Estimate with AI" e la chat.
+L'IA è Gemini (chiave API) o Claude Haiku (abbonamento), da scegliere in Settings › Assistant. Parte solo da un pulsante:
+import, Add goal, Check e nuovo suggerimento in To fix, Elabora, "Estimate with AI" e la chat.
 
 ## Progressione
 

@@ -1,6 +1,6 @@
 """The "To fix" page: goals of the note that are not measurable or not time-bound. The user corrects them here (the note
 is never written); a goal that passes the check is estimated by the AI and joins the season."""
-from . import ai, claude, db, game, notes
+from . import ai, llm, db, game, notes
 
 
 def _need(goal_id: str) -> dict:
@@ -38,7 +38,7 @@ def suggest(goal_id: str) -> str:
         try:
             f["sugs"] = f["sugs"] + [ai.suggest(g, game.season(), f["sugs"][-8:])]
             f["n"] = len(f["sugs"]) - 1
-        except claude.ClaudeError:
+        except llm.AIError:
             if len(f["sugs"]) < 2:
                 raise
             f["n"] = 0

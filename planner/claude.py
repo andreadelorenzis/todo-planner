@@ -9,10 +9,7 @@ import shutil
 import subprocess
 
 from . import config
-
-
-class ClaudeError(Exception):
-    pass
+from .llm import AIError as ClaudeError
 
 
 def available() -> str | None:
@@ -24,11 +21,8 @@ def available() -> str | None:
     return None
 
 
-def ask(system: str, prompt: str, schema: dict, timeout: int | None = None) -> dict:
+def ask(system: str, prompt: str, schema: dict, timeout: int) -> dict:
     """The structured answer, or ClaudeError."""
-    why = available()
-    if why:
-        raise ClaudeError(why)
     cmd = [shutil.which(config.CLAUDE_BIN), "-p", "--output-format", "json", "--tools", "",
            "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", system,
            "--json-schema", json.dumps(schema)]
@@ -40,7 +34,7 @@ def ask(system: str, prompt: str, schema: dict, timeout: int | None = None) -> d
     work.mkdir(parents=True, exist_ok=True)
     try:
         r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", env=env,
-                           timeout=timeout or config.CLAUDE_TIMEOUT, cwd=str(work))
+                           timeout=timeout, cwd=str(work))
     except FileNotFoundError:
         raise ClaudeError("claude command not found")
     except subprocess.TimeoutExpired:

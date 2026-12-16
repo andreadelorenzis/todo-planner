@@ -660,6 +660,9 @@ function settingsView() {
     <section class="win set"><div style="display:flex;align-items:center;gap:10px"><span class="st hud grow">Backup</span><button type="button" class="btn small hud" data-a="backup">Back up now</button></div>
       <div class="meta">Daily at ${esc(N.backup_at)} · keeps the last ${N.keep} · one more before every import</div>
       <div class="blist">${N.backups.slice(0, 12).map((b) => `<div><span class="grow">${dtLabel(b.at)} · ${esc(b.label)}</span><button type="button" class="btn small" data-a="restore" data-k="${esc(b.name)}">Restore</button></div>`).join("") || "—"}</div></section>
+    <section class="win set"><span class="st hud">Assistant</span>
+      <div class="seg" role="group" aria-label="Assistant" style="align-self:flex-start">${N.ai.map((p) => `<button type="button" class="hud ${p.on ? "on" : ""}" aria-pressed="${p.on}" data-a="aiset" data-k="${p.id}" ${p.why ? "disabled" : ""}>${esc(p.name)}</button>`).join("")}</div>
+      ${N.ai.filter((p) => p.why).map((p) => `<div class="meta">${esc(p.name)}: ${esc(p.why)}</div>`).join("")}</section>
     <section class="win set"><span class="st hud">Status panel</span>
       <div class="seg" role="group" aria-label="Status panel" style="align-self:flex-start">${[["side", "Sidebar"], ["card", "Card"]].map(([k, l]) => `<button type="button" class="hud ${S.ui.layout === k ? "on" : ""}" data-a="layout" data-k="${k}">${l}</button>`).join("")}</div></section>
     ${push ? `<section class="win set"><span class="st hud">Notifications</span><div class="right" style="justify-content:flex-start"><button type="button" class="btn small hud" data-a="pushon">Enable on this device</button><button type="button" class="btn small" data-a="pushtest">Send a test</button></div></section>` : ""}
@@ -884,6 +887,7 @@ const A = {
     try { await api("POST", "/api/difficulty", { mode: pick }); S.ui.diffOpen = false; toast(`Difficulty: ${MODES[pick].name}`); } finally { S.ui.diffBusy = false; }
     S.road = null; await refresh();
   }),
+  aiset: (el) => guard(async () => { S.note.ai = (await api("POST", "/api/ai", { provider: el.dataset.k })).ai; await loadStatus(); render(); }),
   backup: () => guard(async () => { await api("POST", "/api/backups"); S.note = await api("GET", "/api/note"); render(); }),
   restore: (el) => {
     S.ui.modal = { kind: "confirm", title: "Restore", text: `${el.dataset.k} — the current data is backed up first.`, ok: "Restore", run: async () => {

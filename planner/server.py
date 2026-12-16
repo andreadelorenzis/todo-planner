@@ -13,6 +13,7 @@
   POST /api/fix/{id}/{suggest|draft|undo}  POST /api/fix/check {items}      the page "To fix"
   GET/POST /api/difficulty {mode}                   the modes with their P1 date; choosing one makes the plan again
   GET  /api/note  POST /api/import/preview  POST /api/import/{id}/apply {confirm}  POST /api/import/{id}/cancel
+  POST /api/ai {provider}                           gemini or claude
   GET/POST /api/backups  POST /api/backups/{name}/restore {confirm}
   GET  /api/proposals  POST /api/proposals/{id}/{approve|reject|undo}
   GET/POST/DELETE /api/chat
@@ -28,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import actions, ai, assistant, backup, claude, config, db, fix, game, importer, mcp_server, migrate, proposals, push, \
+from . import actions, ai, assistant, backup, llm, config, db, fix, game, importer, mcp_server, migrate, proposals, push, \
     scheduler, season
 
 
@@ -77,7 +78,7 @@ def health():
 def get_status():
     game.ensure_day()
     return {**game.status(), "pending": len(proposals.listing("pending")),
-            "ai": claude.available() is None, "today": config.today().isoformat(), "difficulty": game.difficulty(), "notices": game.notices()}
+            "ai": llm.available() is None, "today": config.today().isoformat(), "difficulty": game.difficulty(), "notices": game.notices()}
 
 
 @app.get("/api/today", dependencies=auth)
@@ -133,7 +134,7 @@ def _do(fn, changed: bool = True):
         raise HTTPException(404, str(e.args[0]) if e.args else "non trovato")
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
-    except claude.ClaudeError as e:
+    except llm.AIError as e:
         raise HTTPException(503, str(e))
     if changed:
         db.kv_set("last_change", game.now_iso())
@@ -363,7 +364,17 @@ def fix_undo(goal_id: str):
 @app.get("/api/note", dependencies=auth)
 def note():
     return {**importer.note_info(), "backups": backup.listing(), "keep": config.BACKUP_KEEP,
-            "backup_at": config.BACKUP_AT}
+            "backup_at": config.BACKUP_AT, "ai": llm.options()}
+
+
+class AiIn(BaseModel):
+    provider: str
+
+
+@app.post("/api/ai", dependencies=auth)
+def ai_choose(body: AiIn):
+    _do(lambda: llm.choose(body.provider), changed=False)
+    return {"ai": llm.options()}
 
 
 @app.post("/api/import/preview", dependencies=auth)

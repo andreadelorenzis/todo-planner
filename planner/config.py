@@ -25,9 +25,14 @@ GOALS_NOTE = Path(os.environ.get("GOALS_NOTE", "/goals/00 - Goals.md"))
 GOALS_NOTE_LABEL = os.environ.get("GOALS_NOTE_LABEL", str(GOALS_NOTE))
 PLAYER_NAME = os.environ.get("PLAYER_NAME", "Player")
 
+# the AI: "claude" (Claude Code with the subscription) or "gemini" (API key)
+AI_PROVIDER = os.environ.get("AI_PROVIDER", "").strip().lower() or "claude"
+AI_TIMEOUT = int(os.environ.get("AI_TIMEOUT") or os.environ.get("CLAUDE_TIMEOUT") or "300")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-flash-latest"
+
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "")          # empty = Claude Code's default
-CLAUDE_TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "300"))
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "").strip() or "haiku"      # the cheapest; an alias of Claude Code or a model id
 CLAUDE_ENABLED = os.environ.get("CLAUDE_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
 
 # scheduler (local time)

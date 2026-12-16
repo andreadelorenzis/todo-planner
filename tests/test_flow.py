@@ -4,7 +4,7 @@ from datetime import date, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from planner import actions, ai, backup, claude, config, db, fix, game, goals as GO, importer, migrate, notes, proposals, \
+from planner import actions, ai, backup, config, db, fix, game, goals as GO, importer, llm, migrate, notes, proposals, \
     scheduler, tools
 from planner.server import app
 
@@ -192,7 +192,7 @@ def test_fix_page(isolated, monkeypatch):
 def test_suggestions_cycle_then_ask_the_ai(monkeypatch):
     add("a", "planned", state="fix", fix={"miss": ["time"], "sugs": ["one", "two"], "n": 0, "text": "one", "unit": None})
     assert fix.suggest("a") == "two"
-    monkeypatch.setattr(claude, "ask", lambda *a, **k: {"text": "three"})
+    monkeypatch.setattr(llm, "ask", lambda *a, **k: {"text": "three"})
     assert fix.suggest("a") == "three" and game.goal("a")["fix"]["text"] == "three"
 
 
@@ -202,7 +202,7 @@ def test_the_note_wins_when_the_ai_evaluates_a_changed_line(isolated, monkeypatc
     note = isolated["note"]
     note.write_text(note.read_text(encoding="utf-8").replace("Finire il master", "Finire bene il master"), encoding="utf-8")
     g = {"key": "finire-bene-master", "category": "Career", "priority": "P1", "text": "Finire bene il master"}
-    monkeypatch.setattr(claude, "ask", lambda *a, **k: {"goals": [dict(ai.heuristic(g), hours=50, deadline="2031-02-28")]})
+    monkeypatch.setattr(llm, "ask", lambda *a, **k: {"goals": [dict(ai.heuristic(g), hours=50, deadline="2031-02-28")]})
     do_import()
     assert game.goal(MASTER)["hours"] == 50
 
@@ -211,7 +211,7 @@ def test_the_first_suggestion_costs_no_tokens(monkeypatch):
     e = dict(ai.heuristic({"key": "a", "category": "Career", "text": "Studiare"}), hours=70, week_max=7)
     add("a", "planned", state="fix", fix={"miss": ["time"], "sugs": ["Finire 1 corso entro il 30/06/2031"], "n": 0, "text": "",
                                           "unit": None, "est": e})
-    monkeypatch.setattr(claude, "ask", lambda *a, **k: pytest.fail("no AI needed"))
+    monkeypatch.setattr(llm, "ask", lambda *a, **k: pytest.fail("no AI needed"))
     assert fix.check([{"id": "a", "text": "Finire 1 corso entro il 30/06/2031", "type": "planned"}])["added"] == ["a"]
     assert game.goal("a")["hours"] == 70
 
@@ -306,7 +306,7 @@ def test_todo_elabora(monkeypatch):
         tid = c.post("/api/tasks", headers=H, json={"text": "comprare il pane"}).json()["id"]
         t = next(t for t in rows("todo"))
         assert t["xp"] == 0 and t["hours"] is None
-        monkeypatch.setattr(claude, "ask", lambda *a, **k: {"goal_id": "a", "hours": 1.4})
+        monkeypatch.setattr(llm, "ask", lambda *a, **k: {"goal_id": "a", "hours": 1.4})
         assert c.post(f"/api/tasks/{tid}/suggest", headers=H).json() == {"goal_id": "a", "hours": 1.5}
         assert c.post(f"/api/tasks/{tid}/link", headers=H, json={"goal_id": "a", "hours": 1.5}).status_code == 200
         assert GO.used_hours("a") == 0 and next(t for t in rows("todo"))["xp"] == 900
@@ -534,7 +534,7 @@ def test_morning_push(monkeypatch, isolated):
     add("a", "planned", deadline="2030-12-13")
     sent = []
     monkeypatch.setattr(scheduler.push, "notify", lambda *a, **k: sent.append(a))
-    monkeypatch.setattr(claude, "ask", lambda *a, **k: pytest.fail("no AI on a schedule"))
+    monkeypatch.setattr(llm, "ask", lambda *a, **k: pytest.fail("no AI on a schedule"))
     scheduler.tick()
     scheduler.tick()
     assert len(sent) == 1 and "a: deadline reached" in sent[0][1]
