@@ -4,7 +4,7 @@ It is called only when the user presses something; nothing is asked again by its
 """
 from . import config, db
 
-PROVIDERS = {"gemini": "Gemini", "claude": "Claude Haiku 1", "claude2": "Claude Haiku 2"}  # the same Claude, two accounts
+PROVIDERS = {"gemini": "Gemini", "claude": "Haiku 1", "claude2": "Haiku 2"}  # the same Claude, two accounts
 
 
 class AIError(Exception):
