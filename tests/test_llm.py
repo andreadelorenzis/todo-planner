@@ -1,6 +1,7 @@
 """The provider of the AI, with no real request."""
 import io
 import json
+import subprocess
 import urllib.error
 
 import pytest
@@ -66,11 +67,34 @@ def test_tool_arguments_come_as_text():
 def test_the_provider_is_chosen_in_settings(google, monkeypatch):
     h = {"Authorization": "Bearer t0k"}
     google[1]["text"] = '{"from": "gemini"}'
-    monkeypatch.setattr(claude, "available", lambda: None)
+    monkeypatch.setattr(claude, "available", lambda *a: None)
     monkeypatch.setattr(claude, "ask", lambda *a: {"from": "claude"})
     with TestClient(app) as c:
-        assert [(p["id"], p["on"]) for p in c.get("/api/note", headers=h).json()["ai"]] == [("gemini", True), ("claude", False)]
+        assert [(p["id"], p["on"]) for p in c.get("/api/note", headers=h).json()["ai"]] == [("gemini", True), ("claude", False), ("claude2", False)]
         assert llm.ask("s", "p", {}) == {"from": "gemini"}
         assert c.post("/api/ai", headers=h, json={"provider": "claude"}).json()["ai"][1]["on"]
         assert llm.ask("s", "p", {}) == {"from": "claude"}
         assert c.post("/api/ai", headers=h, json={"provider": "other"}).status_code == 400
+
+
+def test_each_claude_account_uses_its_own_token(monkeypatch):
+    used = []
+
+    def run(cmd, env, **k):
+        used.append((env.get("CLAUDE_CODE_OAUTH_TOKEN"), "CLAUDE_CODE_OAUTH_TOKEN_2" in env))
+        return subprocess.CompletedProcess(cmd, 0, '{"subtype": "success", "structured_output": {"a": 1}}', "")
+    monkeypatch.setattr(config, "CLAUDE_ENABLED", True)
+    monkeypatch.setattr(claude.shutil, "which", lambda b: b)
+    monkeypatch.setattr(claude.subprocess, "run", run)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "one")
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN_2", raising=False)
+    llm.choose("claude2")
+    assert "missing" in llm.available()
+    with pytest.raises(llm.AIError):
+        llm.ask("s", "p", {})
+    assert used == []
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN_2", "two")
+    assert llm.ask("s", "p", {}) == {"a": 1}
+    llm.choose("claude")
+    llm.ask("s", "p", {})
+    assert used == [("two", False), ("one", False)]

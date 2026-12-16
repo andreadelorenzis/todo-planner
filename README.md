@@ -65,7 +65,7 @@ nome dell'obiettivo e le ore), le milestone settimanali e la fine prevista di og
   data, fallito). Le decisioni in sospeso e gli avvisi sono nella campanella.
 - **Challenge**: i giorni si spuntano anche dopo, dalla pagina dell'obiettivo; Start over ricomincia la serie.
 
-L'IA è Gemini (chiave API) o Claude Haiku (abbonamento), da scegliere in Settings › Assistant. Parte solo da un pulsante:
+L'IA è Gemini (chiave API) o Claude Haiku (abbonamento, anche con due account), da scegliere in Settings › Assistant. Parte solo da un pulsante:
 import, Add goal, Check e nuovo suggerimento in To fix, Elabora, "Estimate with AI" e la chat.
 
 ## Progressione

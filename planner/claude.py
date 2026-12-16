@@ -11,24 +11,30 @@ import subprocess
 from . import config
 from .llm import AIError as ClaudeError
 
+TOKENS = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_2")  # one for each account
 
-def available() -> str | None:
-    """None if Claude can be called, otherwise why not."""
+
+def available(token: str = "CLAUDE_CODE_OAUTH_TOKEN") -> str | None:
+    """None if Claude can be called, otherwise why not. token: the variable that holds the account's token."""
     if not config.CLAUDE_ENABLED:
         return "Claude is disabled (CLAUDE_ENABLED=0)"
     if not shutil.which(config.CLAUDE_BIN):
         return "Claude Code is not installed"
+    if token != TOKENS[0] and not os.environ.get(token):
+        return f"{token} is missing in .env"
     return None
 
 
-def ask(system: str, prompt: str, schema: dict, timeout: int) -> dict:
+def ask(system: str, prompt: str, schema: dict, timeout: int, token: str = "CLAUDE_CODE_OAUTH_TOKEN") -> dict:
     """The structured answer, or ClaudeError."""
     cmd = [shutil.which(config.CLAUDE_BIN), "-p", "--output-format", "json", "--tools", "",
            "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", system,
            "--json-schema", json.dumps(schema)]
     if config.CLAUDE_MODEL:
         cmd += ["--model", config.CLAUDE_MODEL]
-    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", *TOKENS)}
+    if os.environ.get(token):
+        env[TOKENS[0]] = os.environ[token]
     env.update(DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     work = config.DATA_DIR / "claude-work"
     work.mkdir(parents=True, exist_ok=True)
@@ -52,3 +58,14 @@ def ask(system: str, prompt: str, schema: dict, timeout: int) -> dict:
         except ValueError:
             raise ClaudeError("Claude did not return the requested JSON")
     return data
+
+
+class second:
+    """The second account, with the same two functions."""
+    @staticmethod
+    def available() -> str | None:
+        return available(TOKENS[1])
+
+    @staticmethod
+    def ask(system: str, prompt: str, schema: dict, timeout: int) -> dict:
+        return ask(system, prompt, schema, timeout, TOKENS[1])

@@ -4,7 +4,7 @@ It is called only when the user presses something; nothing is asked again by its
 """
 from . import config, db
 
-PROVIDERS = {"gemini": "Gemini", "claude": "Claude Haiku"}
+PROVIDERS = {"gemini": "Gemini", "claude": "Claude Haiku 1", "claude2": "Claude Haiku 2"}  # the same Claude, two accounts
 
 
 class AIError(Exception):
@@ -24,7 +24,7 @@ def choose(p: str) -> None:
 
 def _provider(p: str | None = None):
     from . import claude, gemini
-    return {"gemini": gemini, "claude": claude}[p or chosen()]
+    return {"gemini": gemini, "claude": claude, "claude2": claude.second}[p or chosen()]
 
 
 def options() -> list[dict]:

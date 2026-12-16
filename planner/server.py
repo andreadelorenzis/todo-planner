@@ -13,7 +13,7 @@
   POST /api/fix/{id}/{suggest|draft|undo}  POST /api/fix/check {items}      the page "To fix"
   GET/POST /api/difficulty {mode}                   the modes with their P1 date; choosing one makes the plan again
   GET  /api/note  POST /api/import/preview  POST /api/import/{id}/apply {confirm}  POST /api/import/{id}/cancel
-  POST /api/ai {provider}                           gemini or claude
+  POST /api/ai {provider}                           gemini, claude or claude2
   GET/POST /api/backups  POST /api/backups/{name}/restore {confirm}
   GET  /api/proposals  POST /api/proposals/{id}/{approve|reject|undo}
   GET/POST/DELETE /api/chat
