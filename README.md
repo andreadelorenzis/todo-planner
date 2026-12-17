@@ -121,6 +121,15 @@ scrivi la stessa riga nella nota, diventa un obiettivo della nota.
 La nota non viene modificata: finché la riga resta uguale l'import la salta ("deleted in the app"); se la cambi
 torna come obiettivo nuovo.
 
+## Progresso automatico
+
+Il pulsante **Read my day** legge le tracce di un giorno e fa una sola richiesta all'IA: quali obiettivi sono andati avanti, cosa è stato fatto, quali todo sono finiti. Nessuna lettura parte da sola. I minuti li somma l'app, non l'IA.
+
+- Fonti, in sola lettura, ognuna facoltativa: `TIME_DB` (database di Time Tracker), `AW_URL` (ActivityWatch), `CLAUDE_DIR` (chat di Claude Code), `PROJECTS_DIR` (commit), `LEETCODE_URL` (Leetcode Tracker), Health Tracker per i todo di corsa.
+- All'IA arrivano solo i siti di lavoro noti (`WORK_SITES` in `planner/evidence.py`) e ciò che contiene una parola di un obiettivo. `PRIVATE_WORDS` aggiunge parole da non inviare mai.
+- I dubbi diventano domande: una per attività, anche se torna in più giorni. La risposta è una regola per i giorni dopo.
+- Le spunte fatte a mano vincono; un todo riaperto a mano non viene rispuntato.
+
 ## Backup
 
 Ogni giorno alle 03:00, prima di ogni import e di ogni ripristino, e a mano da Settings; restano gli ultimi 30

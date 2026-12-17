@@ -41,6 +41,14 @@ CREATE TABLE IF NOT EXISTS imports(
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, started_at TEXT, finished_at TEXT, status TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+-- what the app understood of a day (planner/auto.py): minutes of a goal and what was done; task_id the task it ticked
+CREATE TABLE IF NOT EXISTS activity(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, goal_id TEXT, minutes REAL, what TEXT, items TEXT, how TEXT, task_id INTEGER,
+  own INTEGER DEFAULT 0, created_at TEXT);
+CREATE INDEX IF NOT EXISTS activity_day ON activity(day);
+CREATE TABLE IF NOT EXISTS questions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, kind TEXT, goal_id TEXT, text TEXT, options TEXT, items TEXT, minutes REAL,
+  pattern TEXT, status TEXT DEFAULT 'open', created_at TEXT);
 CREATE TABLE IF NOT EXISTS season_plans(
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, difficulty TEXT, payload TEXT);
 """
@@ -65,9 +73,9 @@ COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
     ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL")]
 
 JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary", "plan", "seg", "fix",
-             "chal", "checks", "history", "deps", "source", "sync"}
+             "chal", "checks", "history", "deps", "source", "sync", "what", "items", "options"}
 TABLES = {"seasons", "goals", "tasks", "milestones", "measures", "ticks", "proposals", "log", "chat", "imports", "jobs",
-          "kv", "season_plans"}
+          "kv", "season_plans", "activity", "questions"}
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None

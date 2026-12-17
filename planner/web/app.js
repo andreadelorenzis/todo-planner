@@ -30,6 +30,7 @@ const DICON = {
   hunter: '<path d="M4 4 14.5 14.5"/><path d="M20 4 9.5 14.5"/><path d="M12.5 16.5 16.5 12.5"/><path d="M11.5 16.5 7.5 12.5"/><path d="M16 15 20 19"/><path d="M8 15 4 19"/><path d="M18.5 20.5 20.5 18.5"/><path d="M5.5 20.5 3.5 18.5"/>',
   brutal: '<path d="M12 3C7.6 3 4.5 6.1 4.5 10.2c0 2.4 1.1 4.2 2.8 5.3V19a1 1 0 0 0 1 1h7.4a1 1 0 0 0 1-1v-3.5c1.7-1.1 2.8-2.9 2.8-5.3C19.5 6.1 16.4 3 12 3Z"/><circle cx="9" cy="11" r="1.7"/><circle cx="15" cy="11" r="1.7"/><path d="M12 14v1.6"/><path d="M10 20v-2"/><path d="M14 20v-2"/>',
 };
+const REDO = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></svg>';
 const dIcon = (id, size) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${DICON[id]}</svg>`;
 
 const ls = window.localStorage;
@@ -366,7 +367,12 @@ function rowXp(t) {
 }
 const xpText = (n) => (n ? `${n > 0 ? "+" : "−"}${fmtN(Math.abs(n))} XP` : "");
 
+const hm = (min) => { const m = Math.round(min); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? " " + pad(m % 60) : ""}`; };
+// what was done, as the app understood it; a click shows from what
+const didLine = (v) => `<button type="button" class="did" data-a="did" data-id="${v.id}">${v.minutes ? `<b>${hm(v.minutes)}</b>` : ""}${v.what.length ? `<span>${v.what.map(esc).join(" · ")}</span>` : ""}</button>`;
+
 function taskRow(t) {
+  if (t.kind === "did") return `<div class="task done auto"><span class="ck" aria-hidden="true">✓</span><span class="tx"><button type="button" class="t1 glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button>${didLine(t.did)}</span>${badge("Auto", "green")}</div>`;
   const K = t.kind, gid = esc(t.goal_id || ""), done = t.done, miss = K === "challenge" && !done && t.missed.length, x = rowXp(t);
   const box = (c, extra = "") => `<input type="checkbox" data-c="${c}" data-id="${t.id ?? gid}" ${extra} ${done ? "checked" : ""} aria-label="${esc(t.text)}">`;
   const hours = t.rate != null, typed = parseValue(S.ui.vals[t.goal_id] ?? "", t.fmt);
@@ -385,7 +391,7 @@ function taskRow(t) {
     meta = [t.goal ? esc(t.goal) : "", t.due ? `due ${ddmm(t.due)}` : ""].filter(Boolean).join(" · ");
     mid = t.late && !done ? badge("Late", "red") : "";
   } else if (hours) {
-    meta = [K === "todo" ? esc(t.goal) : esc(t.step), done ? `${num1(t.hours)} h` : `${num1(t.left)} h left`].filter(Boolean).join(" · ");
+    meta = [K === "todo" ? esc(t.goal) : esc(t.step), done ? hm(60 * t.hours) : `${num1(t.left)} h left`].filter(Boolean).join(" · ");
     mid = done ? "" : `<label class="unit"><input id="wh-${t.id}" class="field l num" inputmode="decimal" autocomplete="off" data-i="worked" data-id="${t.id}" aria-label="Hours worked" placeholder="${num1(t.planned || 0)}" value="${esc(S.ui.worked[t.id] ?? "")}">h</label>`;
   } else {
     meta = `${t.goal ? esc(t.goal) : "Todo"}${t.late && !done ? ` · ${dLabel(t.day)}` : ""}`;
@@ -393,7 +399,7 @@ function taskRow(t) {
   }
   const name = t.goal_id ? `<button type="button" class="t1 glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span class="t1">${esc(t.text)}</span>`;
   const plain = K === "todo" && !hours;
-  return `<div class="task ${done ? "done" : ""}">${chk}<span class="tx">${name}<span class="t2">${meta}</span></span>${mid}
+  return `<div class="task ${done ? "done" : ""} ${t.did ? "auto" : ""}">${chk}<span class="tx">${name}${t.did ? didLine(t.did) : `<span class="t2">${meta}</span>`}</span>${mid}${t.did || t.auto ? badge("Auto", "green") : ""}
     ${t.stats && !plain ? badge(t.stats, "ice") : ""}${plain ? "" : `<span class="xp hud ${x < 0 ? "neg" : ""}">${xpText(x)}</span>`}
     ${K === "todo" && !done ? `<button type="button" class="del" data-a="deltask" data-id="${t.id}" aria-label="Delete">×</button>` : ""}</div>`;
 }
@@ -408,13 +414,21 @@ function rowInput(el) {
   if (t.kind === "value") row.querySelector("input[type=checkbox]").disabled = !Number.isFinite(parseValue(el.value, t.fmt));
 }
 
+// reading a day is a request to the AI: only from these buttons
+function autoButtons(day) {
+  const au = S.status.auto, at = au.days[day], busy = S.ui.autoBusy;
+  const read = at ? `Read at ${at.slice(0, 10) === todayStr() ? at.slice(11, 16) : dtLabel(at)}` : "";
+  return `<div class="autob">${read ? `<span class="muted2">${read}</span>` : ""}${au.questions ? `<button type="button" class="btn l gold hud" data-a="ask">${plural(au.questions, "question")}</button>` : ""}
+    <button type="button" class="btn l primary hud" data-a="readday" data-day="${day}" ${busy ? "disabled" : ""}>${busy === day ? `<span class="spin"></span>` : ""}Read my day</button></div>`;
+}
+
 function todayView() {
   const T = S.today;
   if (!T) return loading();
   const d = pday(T.date), tasks = T.tasks, open = tasks.filter((t) => !t.done), closed = tasks.filter((t) => t.done), up = S.ui.doneOpen;
   return `<div class="page narrow">
-    <div><div class="kicker hud">${DFULL[(d.getDay() + 6) % 7]}, ${MF[d.getMonth()]} ${d.getDate()} · ${closed.length} of ${tasks.length} done</div>
-      <h1 class="title hud glow">Quest info</h1></div>
+    <div class="ghead"><div class="grow"><div class="kicker hud">${DFULL[(d.getDay() + 6) % 7]}, ${MF[d.getMonth()]} ${d.getDate()} · ${closed.length} of ${tasks.length} done</div>
+      <h1 class="title hud glow">Quest info</h1></div>${autoButtons(T.date)}</div>
     <section class="win tasks">${T.halted.map((h) => decRow(h, PAUSE)).join("")}${open.length ? open.map(taskRow).join("") : T.halted.length ? "" : `<div class="empty">${tasks.length ? "All quests done." : "No quests today."}</div>`}</section>
     <form class="win add" data-f="todo"><input id="qa" name="text" class="field l" aria-label="Add a todo" placeholder="Add a todo" autocomplete="off" value="${esc(S.ui.qa)}">
       ${goalSelect("qg", S.ui.qg, "qg", "No goal")}${isPlanned(S.ui.qg) ? `<label class="unit"><input id="qh" class="field l num" inputmode="decimal" autocomplete="off" aria-label="Hours" placeholder="1" value="${esc(S.ui.qh || "")}">h</label>` : ""}
@@ -431,12 +445,13 @@ const goalSelect = (id, cur, c, none) => `<select id="${id}" class="field l" dat
 
 // ------------------------------------------------------------------ Week
 function weekRow(t) {
+  if (t.kind === "did") return `<div class="wtask done auto"><span class="r1"><span class="ck" aria-hidden="true">✓</span><button type="button" class="glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button></span>${didLine(t.did)}</div>`;
   const K = t.kind, gid = esc(t.goal_id || ""), dis = t.off ? "disabled" : "";
   const box = K === "value" || (t.id == null && K === "plan") ? "" : `<input type="checkbox" data-c="${K === "challenge" ? "tickrow" : K === "step" ? "step" : "task"}" data-id="${t.id ?? gid}" ${K === "challenge" ? `data-p="${t.period}"` : K === "step" ? `data-i="${t.index}"` : ""} ${t.done ? "checked" : ""} ${dis} aria-label="${esc(t.text)}">`;
   const sub = K === "plan" ? t.step : K === "step" || K === "todo" ? t.goal : K === "value" ? "Check-in" : `${cap(t.unit)} ${t.done && t.off == null ? t.streak : t.streak + 1} / ${t.count}`;
-  return `<div class="wtask ${t.done ? "done" : ""} ${t.off ? "off" : ""}"><span class="r1">${box}${t.goal_id ? `<button type="button" class="glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span>${esc(t.text)}</span>`}</span>
-      ${sub ? `<span class="ws">${esc(sub)}</span>` : ""}
-      ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours ? num1(t.hours) + " h" : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`;
+  return `<div class="wtask ${t.done ? "done" : ""} ${t.off ? "off" : ""} ${t.did ? "auto" : ""}"><span class="r1">${box}${t.goal_id ? `<button type="button" class="glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span>${esc(t.text)}</span>`}</span>
+      ${t.did ? didLine(t.did) : sub ? `<span class="ws">${esc(sub)}</span>` : ""}${t.auto ? badge("Auto", "green") : ""}
+      ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours && !t.did ? num1(t.hours) + " h" : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`;
 }
 
 function weekView() {
@@ -447,7 +462,7 @@ function weekView() {
   const wom = Math.ceil((start.getDate() + ((first.getDay() + 6) % 7)) / 7);
   const nDone = W.days.reduce((a, d) => a + d.tasks.filter((t) => t.done).length, 0);
   const today = todayStr();
-  const days = W.days.map((d) => `<div class="win day ${d.date === today ? "today" : ""}"><span class="dn hud">${dLabel(d.date)}</span>
+  const days = W.days.map((d) => `<div class="win day ${d.date === today ? "today" : ""}"><span class="dn hud">${dLabel(d.date)}${d.date <= today ? `<button type="button" class="rd ${S.status.auto.days[d.date] ? "ok" : ""}" data-a="readday" data-day="${d.date}" ${S.ui.autoBusy ? "disabled" : ""} aria-label="Read ${dLabel(d.date)}" title="${S.status.auto.days[d.date] ? "Read again" : "Read my day"}">${S.ui.autoBusy === d.date ? '<span class="spin"></span>' : REDO}</button>` : ""}</span>
     ${d.tasks.map(weekRow).join("")}</div>`).join("");
   const miles = S.ui.milesOpen
     ? `<section class="miles" aria-label="Weekly milestones"><div class="hd"><span class="hud">Milestones</span><button type="button" class="x" data-a="miles" aria-label="Collapse milestones">›</button></div>
@@ -456,6 +471,7 @@ function weekView() {
   return `<div class="page">
     <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div class="grow"><div class="kicker hud">${MF[start.getMonth()]} · week ${wom} · ${nDone} tasks done</div>
       <h1 class="title hud">${MS[start.getMonth()]} ${start.getDate()} – ${start.getMonth() !== end.getMonth() ? MS[end.getMonth()] + " " : ""}${end.getDate()}</h1></div>
+      ${S.status.auto.questions ? `<button type="button" class="btn small gold hud" data-a="ask">${plural(S.status.auto.questions, "question")}</button>` : ""}
       <div class="wnav"><button class="btn small" data-a="wk" data-d="-7" aria-label="Previous week">‹</button><button class="btn small hud" data-a="wk" data-d="0">This week</button><button class="btn small" data-a="wk" data-d="7" aria-label="Next week">›</button></div></div>
     <div class="wkwrap"><div class="weekgrid ${S.ui.milesOpen ? "" : "closed"}">${days}${miles}</div></div>
   </div>`;
@@ -856,6 +872,20 @@ const A = {
     await api("POST", "/api/notices/read"); await loadStatus(); render();
   }),
   fold: () => { S.ui.doneOpen = !S.ui.doneOpen; render(); },
+  readday: (el) => guard(async () => {
+    const day = el.dataset.day, before = S.status;
+    if (S.ui.autoBusy) return;
+    S.ui.autoBusy = day; render();
+    let r;
+    try { if (!S.status.auto.ready) await api("POST", "/api/auto/goals"); r = await api("POST", "/api/auto/day", { day }); } finally { S.ui.autoBusy = ""; render(); }
+    S.road = null; await loadScreen();
+    earn(null, before, await api("GET", "/api/status"));
+    const n = r.result.activity.length;
+    toast(n ? `${dLabel(day)}: ${r.result.activity.map((a) => a.goal).join(", ")}` : `${dLabel(day)}: no work on a goal`);
+    if (r.result.questions.length) openAsk(r.result.questions);
+  }),
+  ask: () => guard(async () => openAsk(await api("GET", "/api/auto/questions"))),
+  did: (el) => { const v = findDid(+el.dataset.id); if (v) { S.ui.modal = { kind: "did", v }; render(); } },
   undo: () => { const fn = S.ui.undo; S.ui.toast = ""; S.ui.undo = null; if (fn) guard(async () => { await fn(); S.road = null; await refresh(); }); },
   menu: () => { S.ui.menu = !S.ui.menu; render(); },
   pg: () => { S.ui.pgOpen = !S.ui.pgOpen; render(); },
@@ -984,6 +1014,7 @@ document.addEventListener("change", (e) => {
     change(el, () => (done ? api("POST", gurl(id, "/measure"), { value: v }) : drop()), done ? `${t.text}: ${fmtVal(v, t)}` : "", done && drop);
   } else if (c === "fixtype") { const g = S.ui.fix[id]; g.type = el.value; g.err = ""; render(); saveDraft(g); }
   else if (c === "md") { const md = S.ui.modal; if (md.kind === "edit") md.v[el.dataset.k] = el.value; else md[el.dataset.k] = el.value; if (el.dataset.k === "src") render(); else patchModal(); if (md.kind === "edit") previewSoon(); }
+  else if (c === "askgoal") { if (el.value) sendAnswer({ goal_id: el.value }); }
   else if (c === "qg") { S.ui.qg = el.value; render(); }
   else if (c === "impok") { S.ui.impOk = el.checked; render(); }
 });

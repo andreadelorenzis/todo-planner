@@ -25,6 +25,10 @@ LAG = 3         # days a card payment can take to reach the bank export
 SPEND_SQL = ("SELECT substr(date,1,7) AS m, -SUM(CASE WHEN kind='spesa' THEN amount ELSE 0 END) AS spend, "
              "(SELECT MAX(date) FROM tx WHERE import_id IS NOT NULL) AS last FROM tx WHERE date >= '{:%Y-%m-%d}' GROUP BY 1")
 
+# the runs between two moments (UTC)
+RUN_DAY_SQL = ("SELECT distance_m/1000 AS km FROM run WHERE exercise_type IN ('running','treadmill') AND duration_s>=60 "
+               "AND start_time>='{}' AND start_time<'{}'")
+
 
 class SourceError(Exception):
     pass

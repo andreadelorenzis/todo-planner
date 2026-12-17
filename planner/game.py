@@ -331,6 +331,12 @@ def fmt_h(h: float) -> str:
     return f"{round(h, 1):g}"
 
 
+def fmt_hm(h: float) -> str:
+    """Hours as people say them: "45 min", "1 h 50", "5 h"."""
+    m = 5 * round(h * 12)
+    return f"{m} min" if 0 < m < 60 else f"{m // 60} h" + (f" {m % 60:02d}" if m % 60 else "")
+
+
 def source_text(g: dict) -> str:
     """The running period of a goal read from another app: "6.7 / 20 km", "€400 / €600"."""
     s, y = g.get("source") or {}, g.get("sync") or {}
@@ -368,7 +374,7 @@ def milestones(weeks: list[str], pl: dict) -> list[dict]:
                 h = targets.get(gid) if w == this else upto.get((gid, w))
                 if h and w == this:
                     got = GO.week_hours(gid, a)
-                    put(g, w, f"{fmt_h(got)} / {h} h", got >= h - 0.05, step=GO.next_step(g))
+                    put(g, w, f"{fmt_hm(got) if got else 0} / {h} h", got >= h - 0.05, step=GO.next_step(g))
                 elif h:
                     put(g, w, f"{max(1, round(min(h, g['hours'] or h)))} of {fmt_h(g['hours'] or h)} h", used[gid] >= h - 0.05)
             elif t == "tracked":
@@ -475,7 +481,7 @@ def asked(key: str) -> None:
 def task_view(t: dict, by_id: dict, inputs: dict) -> dict:
     g = by_id.get(t.get("goal_id")) or goal(t.get("goal_id"))
     h = t.get("worked") if t.get("worked") is not None else t.get("hours")
-    v = {"id": t["id"], "kind": "plan" if t["source"] == "plan" else "todo", "text": t["text"], "day": t["day"],
+    v = {"id": t["id"], "kind": "plan" if t["source"] in ("plan", "auto") else "todo", "text": t["text"], "day": t["day"],
          "goal_id": t.get("goal_id"), "goal": g["name"] if g else "", "hours": h, "planned": t.get("hours"),
          "done": bool(t.get("done_at")), "xp": 0, "source": t.get("source"), "stats": stat_label(g) if g else "",
          "step": GO.next_step(g) if g and t["source"] == "plan" and not t.get("done_at") else ""}
@@ -570,6 +576,8 @@ def today_view(d: date | None = None) -> dict:
     items = ([x for x in rows if x["kind"] == "plan"] + (_goal_rows(d, pl) if d == today else [])
              + [dict(task_view(t, by_id, inputs), late=True) for t in late] + [x for x in rows if x["kind"] != "plan"]
              + [task_view(t, by_id, inputs) for t in other])
+    from . import auto
+    items += auto.add_to_rows(items, d, d).get(ds, [])
     halted = [x for x in notices(pl)["decisions"] if x["kind"] in ("deadline", "hours")] if d == today else []
     return {"date": ds, "tasks": items, "halted": halted}
 
@@ -619,7 +627,8 @@ def week_view(start: date) -> dict:
             g = by_id[t["goal_id"]]
             rows.append({"id": None, "kind": "plan", "text": g["name"], "goal": g["name"], "goal_id": g["id"], "day": t["day"],
                          "hours": t["hours"], "done": False, "xp": round(t["hours"] * P.hour_rate(inputs[g["id"]])), "step": ""})
-    days = []
+    from . import auto
+    lone, days = auto.add_to_rows(rows, start, end), []
     for i in range(7):
         d = start + timedelta(days=i)
         ds = d.isoformat()
@@ -628,7 +637,7 @@ def week_view(start: date) -> dict:
             mine = [t for t in today_view(d)["tasks"] if t.get("day", ds) == ds or not t["done"]]
             mine = [t for t in mine if t["kind"] != "step" or (t["due"] or ds) <= ds or t["done"] or t["due"] > SP.sunday(d).isoformat()]
         else:
-            mine = [t for t in mine if t["kind"] == "plan"] + _day_rows(d, pl) + [t for t in mine if t["kind"] != "plan"]
+            mine = [t for t in mine if t["kind"] == "plan"] + _day_rows(d, pl) + [t for t in mine if t["kind"] != "plan"] + lone.get(ds, [])
         days.append({"date": ds, "tasks": mine})
     return {"start": start.isoformat(), "end": end.isoformat(), "days": days, "milestones": milestones([start.isoformat()], pl)}
 
@@ -637,6 +646,9 @@ def pct(g: dict, inp: dict) -> float:
     if g.get("completed_at"):
         return 1.0
     t = inp["gtype"]
+    from . import auto
+    if c := auto.counted(g["id"]):      # results count more than hours
+        return c["done"] / c["total"]
     if t == "planned":
         return min(1.0, inp["used"] / inp["hours"]) if inp["hours"] else 0.0
     if t == "tracked":
@@ -718,7 +730,10 @@ def goal_row(g: dict, pl: dict) -> dict:
            "source": g.get("source"), "sync": g.get("sync"),
            "flag": "Overdue" if why == "deadline" else "Hours used up" if why else "At risk" if i.get("late") else ""}
     if t == "planned":
-        out.update(used=inp["used"], hours=inp["hours"], info=f"{fmt_h(inp['used'])} / {fmt_h(inp['hours'])} h")
+        out.update(used=inp["used"], hours=inp["hours"], info=f"{fmt_hm(inp['used']) if inp['used'] else 0} / {fmt_h(inp['hours'])} h")
+        from . import auto
+        if c := auto.counted(g["id"]):
+            out.update(count_of=c, info=f"{c['done']} / {c['total']} problems · {out['info']}")
     elif t == "tracked":
         m = inp["metric"] or g.get("metric") or {}
         cur = inp["current"]
@@ -795,6 +810,8 @@ def goal_view(goal_id: str) -> dict:
                       for k, s in enumerate(GO.checks(g))],
            "depends": [link(by_id[d]) for d in g.get("deps") or [] if d in by_id],
            "unlocks": [link(x) for x in by_id.values() if goal_id in (x.get("deps") or [])]}
+    from . import auto
+    out["auto"] = auto.of_goal(goal_id)
     if r["type"] == "planned":
         out["burn"] = _burn(g, GO.progress(g))
         out["next"] = [{"day": t["day"], "text": t["text"], "hours": t["hours"]} for t in tasks_between(today, SP.sunday(today))

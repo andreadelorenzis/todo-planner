@@ -7,6 +7,9 @@
   POST /api/tasks/{id}/done {done, hours?}          hours = the ones really worked
   POST /api/tasks/{id}/{suggest|link}               "Elabora": the AI proposes goal and hours; the user confirms
   DELETE /api/tasks/{id}                            an open todo
+  POST /api/auto/goals                              the AI says where the work of each goal shows up
+  POST /api/auto/day {day?}                         the AI reads what was done in a day
+  GET  /api/auto/questions  POST /api/auto/questions/{id} {goal_id?, text?, skip?}   DELETE /api/auto/activity/{id}
   POST /api/goals {text, category, priority, type, deadline?}     a goal that is not in the note
   POST /api/goals/{id}/{complete|fail|reopen|restart|undo|measure|tick|check|deps|hours|preview}
   PATCH/DELETE /api/goals/{id}
@@ -29,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from . import actions, ai, assistant, backup, llm, config, db, fix, game, importer, mcp_server, migrate, proposals, push, \
+from . import actions, ai, assistant, auto, backup, llm, config, db, fix, game, importer, mcp_server, migrate, proposals, push, \
     scheduler, season
 
 
@@ -78,7 +81,7 @@ def health():
 def get_status():
     game.ensure_day()
     return {**game.status(), "pending": len(proposals.listing("pending")),
-            "ai": llm.available() is None, "today": config.today().isoformat(), "difficulty": game.difficulty(), "notices": game.notices()}
+            "ai": llm.available() is None, "today": config.today().isoformat(), "difficulty": game.difficulty(), "notices": game.notices(), "auto": auto.state()}
 
 
 @app.get("/api/today", dependencies=auth)
@@ -169,6 +172,8 @@ class DoneIn(BaseModel):
 @app.post("/api/tasks/{task_id}/done", dependencies=auth)
 def task_done(task_id: int, body: DoneIn):
     t = db.get("tasks", task_id)
+    if t and not body.done and auto.untick(task_id):
+        return {"status": game.status(), "result": None}
     g = game.goal(t.get("goal_id")) if t else None
     before = game.GO.left_hours(g) if g else None
     res = _changed(lambda: actions.set_task_done(task_id, body.done, body.hours))
@@ -207,6 +212,50 @@ def task_delete(task_id: int):
         raise HTTPException(409, "le attività del piano non si cancellano")
     db.delete("tasks", task_id)
     game.log("task", f"deleted · {t['text']}")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- automatic progress (auto.py)
+
+class DayIn(BaseModel):
+    day: str | None = None
+
+
+class AnswerIn(BaseModel):
+    goal_id: str | None = None
+    text: str = ""
+    skip: bool = False
+
+
+@app.post("/api/auto/goals", dependencies=auth)
+def auto_goals():
+    return _do(auto.profiles)
+
+
+@app.post("/api/auto/day", dependencies=auth)
+def auto_day(body: DayIn):
+    return _changed(lambda: auto.analyze(game.parse_day(body.day) or config.today()))
+
+
+@app.get("/api/auto/questions", dependencies=auth)
+def auto_questions():
+    return auto.open_questions()
+
+
+@app.post("/api/auto/questions/{question_id}", dependencies=auth)
+def auto_answer(question_id: int, body: AnswerIn):
+    _changed(lambda: auto.answer(question_id, body.goal_id, body.text, body.skip))
+    return auto.open_questions()
+
+
+@app.delete("/api/auto/activity/{activity_id}", dependencies=auth)
+def auto_remove(activity_id: int):
+    return _changed(lambda: auto.remove(activity_id))
+
+
+@app.delete("/api/auto/rules", dependencies=auth)
+def auto_forget(pattern: str):
+    auto.forget(pattern)
     return {"ok": True}
 
 

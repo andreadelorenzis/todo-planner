@@ -155,7 +155,7 @@ function goalPage() {
   const pc = kpi("Progress", Math.round(100 * g.pct) + "%");
   let ks = "", chart = "";
   if (t === "planned") {
-    ks = end + pc + kpi("Hours", `${num1(g.used)} / ${num1(g.hours)}`) + exp + dl + xp;
+    ks = end + pc + (g.count_of ? kpi("Problems", `${g.count_of.done} / ${g.count_of.total}`) : "") + kpi("Hours", `${num1(g.used)} / ${num1(g.hours)}`) + exp + dl + xp;
     chart = burnChart(g);
   } else if (t === "tracked") {
     const m = T.metric || g.metric;
@@ -272,6 +272,8 @@ function goalLists(g, closed) {
   const row = (a, b) => `<div class="lr"><span>${a}</span><span>${b}</span></div>`;
   const link = (x) => `<button type="button" class="lr" data-a="goal" data-id="${esc(x.id)}"><span>${esc(x.name)}</span><span>${x.priority}</span></button>`;
   const out = [];
+  if (g.auto && g.auto.days.length) out.push(`<section class="win lst wide"><h2 class="hud">Done</h2>${g.auto.days.map((v) => `<div class="dr"><span class="hud">${dLabel(v.day)}</span>${didLine(v)}</div>`).join("")}</section>`);
+  if (g.auto && g.auto.pc && !closed) out.push(`<section class="win lst"><h2 class="hud">Found in</h2><div class="chips">${g.auto.found.map((x) => `<span>${esc(x)}</span>`).join("")}${g.auto.rules.map((x) => `<span class="mine">${esc(x)}</span>`).join("")}</div></section>`);
   if (g.next) out.push(box("Next tasks", closed ? [] : g.next.map((t) => row(dLabel(t.day), `${num1(t.hours)} h`))));
   if (g.type !== "checklist" && g.checks.length) out.push(`<section class="win lst"><h2 class="hud">Steps</h2>${stepRows(g, closed)}</section>`);
   if (g.track) {
@@ -283,6 +285,39 @@ function goalLists(g, closed) {
   out.push(box("Depends on", g.depends.map(link)), box("Unlocks", g.unlocks.map(link)));
   if (closed) out.push(box("History", g.history.map((h) => row((HIST[h.t] || (() => h.t))(h), ddmm(h.at)))));
   return out.join("");
+}
+
+// ------------------------------------------------------------------ automatic progress: the doubts and what was understood
+const seenRows = (seen) => `<div class="seen">${seen.map((s) => `<div><span>${esc(s.text || s.app)}</span><span>${s.day ? dLabel(s.day) + " · " : ""}${s.app === "127.0.0.1" ? "PC" : esc(s.app)}${s.min ? ` · ${hm(s.min)}` : ""}</span></div>`).join("")}</div>`;
+function openAsk(qs) { if (!qs.length) return; S.ui.modal = { kind: "ask", qs, i: 0, text: "", pick: "", total: qs.length, done: 0 }; render(); }
+function askModal(md) {
+  const q = md.qs[md.i], goal = q.kind === "goal";
+  const tabs = `<div class="tabs qt" role="tablist">${md.qs.map((x, i) => `<button type="button" role="tab" aria-selected="${i === md.i}" class="hud ${i === md.i ? "on" : ""}" data-a="asktab" data-n="${i}">${esc(x.about.replace(/ - Note Obsidian$/, "").slice(0, 24))}</button>`).join("")}</div>`;
+  const title = goal ? (q.options.length === 1 ? `${hm(q.minutes)} for ${q.options[0].name}?` : `Which goal are these ${hm(q.minutes)} for?`) : `What did you do for ${q.goal}?`;
+  const opts = goal ? (q.options.length === 1 ? [[q.options[0].id, "Yes"], ["", "No"]] : q.options.map((o) => [o.id, o.name]).concat([["", "None"]])) : q.options.map((o) => [o.name, o.name]);
+  return `${tabs}<h2 class="hud mt">${esc(title)}</h2>${seenRows(q.seen)}
+    <div class="row">${opts.map(([v, l]) => `<button type="button" class="btn l ${goal && !v ? "" : "primary"}" data-a="askgo" data-v="${esc(v)}">${esc(l)}</button>`).join("")}</div>
+    ${goal ? `<label class="lab">Another goal<select class="field l" data-c="askgoal">${[["", "—"]].concat(((S.goals || {}).active || []).map((g) => [g.id, g.name])).map(([a, b]) => `<option value="${esc(a)}">${esc(b)}</option>`).join("")}</select></label>`
+    : `<div class="row nw"><input id="md-text" class="field l grow" aria-label="What you did" data-i="md" data-k="text" autocomplete="off" maxlength="120" value="${esc(md.text)}"><button type="button" class="btn l primary hud" data-live data-a="askgo" ${md.text.trim() ? "" : "disabled"}>Save</button></div>`}
+    ${merr(md)}<div class="right"><button type="button" class="btn l" data-a="askgo" data-skip="1">Skip</button><button type="button" class="btn l" data-a="mclose">Later</button></div>`;
+}
+async function sendAnswer(body) {
+  const md = S.ui.modal, q = md.qs[md.i], before = S.status;
+  try { md.qs = await api("POST", `/api/auto/questions/${q.id}`, body); } catch (e) { md.err = e.message; return render(); }
+  md.i = Math.min(md.i, md.qs.length - 1); md.text = ""; md.err = "";
+  if (!md.qs.length) S.ui.modal = null;
+  S.road = null; await loadScreen();
+  earn(null, before, await api("GET", "/api/status"));
+}
+function didModal(md) {
+  const v = md.v;
+  return mhead(badge("Auto", "green"), v.goal) + mkpis([["Day", dLabel(v.day)], ["Time", v.minutes ? hm(v.minutes) : "—"]])
+    + (v.what.length ? `<ul class="whatl">${v.what.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : "") + seenRows(v.seen) + merr(md)
+    + `<div class="right"><button type="button" class="btn l danger" data-a="didno" data-id="${v.id}">Not this goal</button><button type="button" class="btn l primary hud" data-a="mclose">OK</button></div>`;
+}
+function findDid(id) {
+  const all = [].concat(S.today ? S.today.tasks : [], S.week ? S.week.days.flatMap((d) => d.tasks) : []).map((t) => t.did).concat(S.gd && S.gd.auto ? S.gd.auto.days : []);
+  return all.find((v) => v && v.id === id);
 }
 
 // ------------------------------------------------------------------ the modals of a goal
@@ -454,7 +489,7 @@ function patchModal() {
   now.forEach((el, i) => el.replaceWith(next[i]));
 }
 
-const GMODALS = { dec: decModal, edit: editModal, reopen: reopenModal, add: addModal, elab: elabModal, why: whyModal };
+const GMODALS = { dec: decModal, edit: editModal, reopen: reopenModal, add: addModal, elab: elabModal, why: whyModal, ask: askModal, did: didModal };
 
 // ------------------------------------------------------------------ notifications
 function decWhy(d) {
@@ -484,6 +519,9 @@ const undoGoal = (id) => async () => { await api("POST", gurl(id, "/undo")); };
 const goalOf = (id) => (S.gd && S.gd.id === id ? S.gd : S.goals && S.goals.active.concat(S.goals.closed).find((g) => g.id === id));
 
 const GA = {
+  asktab: (el) => { S.ui.modal.i = +el.dataset.n; S.ui.modal.text = ""; render(); },
+  askgo: (el) => { const md = S.ui.modal, q = md.qs[md.i], v = el.dataset.v; sendAnswer(el.dataset.skip ? { skip: true } : q.kind === "goal" ? { goal_id: v || null } : { text: v || md.text }); },
+  didno: (el) => closeThen(el, () => api("DELETE", `/api/auto/activity/${el.dataset.id}`), "Removed"),
   gtab: (el) => { S.ui.gtab = el.dataset.k; if (el.dataset.k !== "fix") Object.keys(S.ui.fix).forEach((id) => { if (S.ui.fix[id].ok) delete S.ui.fix[id]; }); render(); },
   gkind: (el) => { S.ui.gkind = el.dataset.k; render(); },
   gfate: (el) => { S.ui.gfate = el.dataset.k; render(); },
