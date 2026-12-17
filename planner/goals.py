@@ -42,6 +42,12 @@ def used_hours(gid: str) -> float:
                        "IS NOT NULL", (gid,))["s"], 2)
 
 
+def week_hours(gid: str, monday: date) -> float:
+    """The hours worked in the week of that Monday."""
+    return round(db.q1("SELECT COALESCE(SUM(COALESCE(worked,hours,0)),0) s FROM tasks WHERE goal_id=? AND done_at>=? AND done_at<?",
+                       (gid, iso(monday), iso(monday + timedelta(days=7))))["s"], 2)
+
+
 def left_hours(g: dict, used: float | None = None) -> float:
     return max(0.0, round(float(g.get("hours") or 0) - (used_hours(g["id"]) if used is None else used), 2))
 
@@ -179,6 +185,11 @@ def challenge(g: dict, today: date) -> dict:
 
 def checks(g: dict) -> list[dict]:
     return g.get("checks") or []
+
+
+def next_step(g: dict) -> str:
+    """The first step still to do."""
+    return next((c["text"] for c in checks(g) if not c.get("done_at")), "")
 
 
 def progress(g: dict) -> dict:

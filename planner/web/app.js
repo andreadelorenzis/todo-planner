@@ -102,7 +102,7 @@ async function loadScreen() {
     const [g, all] = await Promise.all([api("GET", gurl(id)), api("GET", "/api/goals")]);
     S.goals = all;
     if (g.fix) { S.screen = "goals"; S.ui.gtab = "fix"; } else if (S.goalId === id) S.gd = g;
-  } else if (s === "today") S.today = await api("GET", "/api/today");
+  } else if (s === "today") [S.today, S.goals] = await Promise.all([api("GET", "/api/today"), api("GET", "/api/goals")]);
   else if (s === "week") S.week = await api("GET", "/api/week" + (S.weekStart ? `?start=${S.weekStart}` : ""));
   else if (s === "road") S.road = await api("GET", "/api/roadmap");
   else if (s === "goals") S.goals = await api("GET", "/api/goals");
@@ -385,11 +385,11 @@ function taskRow(t) {
     meta = [t.goal ? esc(t.goal) : "", t.due ? `due ${ddmm(t.due)}` : ""].filter(Boolean).join(" · ");
     mid = t.late && !done ? badge("Late", "red") : "";
   } else if (hours) {
-    meta = [K === "todo" ? esc(t.goal) : "", done ? `${num1(t.hours)} h` : `${num1(t.left)} h left`].filter(Boolean).join(" · ");
+    meta = [K === "todo" ? esc(t.goal) : esc(t.step), done ? `${num1(t.hours)} h` : `${num1(t.left)} h left`].filter(Boolean).join(" · ");
     mid = done ? "" : `<label class="unit"><input id="wh-${t.id}" class="field l num" inputmode="decimal" autocomplete="off" data-i="worked" data-id="${t.id}" aria-label="Hours worked" placeholder="${num1(t.planned || 0)}" value="${esc(S.ui.worked[t.id] ?? "")}">h</label>`;
   } else {
-    meta = `Todo${t.late && !done ? ` · ${dLabel(t.day)}` : ""}`;
-    mid = done ? "" : `<button type="button" class="btn l primary hud" data-a="elab" data-id="${t.id}">Elabora</button>`;
+    meta = `${t.goal ? esc(t.goal) : "Todo"}${t.late && !done ? ` · ${dLabel(t.day)}` : ""}`;
+    mid = done || t.goal_id ? "" : `<button type="button" class="btn l primary hud" data-a="elab" data-id="${t.id}">Elabora</button>`;
   }
   const name = t.goal_id ? `<button type="button" class="t1 glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span class="t1">${esc(t.text)}</span>`;
   const plain = K === "todo" && !hours;
@@ -417,13 +417,28 @@ function todayView() {
       <h1 class="title hud glow">Quest info</h1></div>
     <section class="win tasks">${T.halted.map((h) => decRow(h, PAUSE)).join("")}${open.length ? open.map(taskRow).join("") : T.halted.length ? "" : `<div class="empty">${tasks.length ? "All quests done." : "No quests today."}</div>`}</section>
     <form class="win add" data-f="todo"><input id="qa" name="text" class="field l" aria-label="Add a todo" placeholder="Add a todo" autocomplete="off" value="${esc(S.ui.qa)}">
+      ${goalSelect("qg", S.ui.qg, "qg", "No goal")}${isPlanned(S.ui.qg) ? `<label class="unit"><input id="qh" class="field l num" inputmode="decimal" autocomplete="off" aria-label="Hours" placeholder="1" value="${esc(S.ui.qh || "")}">h</label>` : ""}
       <button class="btn l primary hud">Add</button></form>
     ${closed.length ? `<section class="win tasks"><button type="button" class="hud foldb" data-a="fold" aria-expanded="${up}"><span>Completed ${closed.length}</span><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${up ? 'style="transform:rotate(180deg)"' : ""}><path d="M6 9l6 6 6-6"/></svg></button>${up ? closed.map(taskRow).join("") : ""}</section>` : ""}
   </div>`;
 }
 const loading = () => `<div class="page"><span class="muted"><span class="spin"></span>Loading…</span></div>`;
 
+// the open goals a todo can be linked to; only the planned ones take hours
+const openGoals = () => (S.goals ? S.goals.active.slice().sort((a, b) => a.name.localeCompare(b.name)) : []);
+const isPlanned = (id) => openGoals().some((g) => g.id === id && g.type === "planned");
+const goalSelect = (id, cur, c, none) => `<select id="${id}" class="field l" data-c="${c}" data-k="goal" aria-label="Goal"><option value="">${none}</option>${openGoals().map((g) => `<option value="${esc(g.id)}" ${cur === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select>`;
+
 // ------------------------------------------------------------------ Week
+function weekRow(t) {
+  const K = t.kind, gid = esc(t.goal_id || ""), dis = t.off ? "disabled" : "";
+  const box = K === "value" || (t.id == null && K === "plan") ? "" : `<input type="checkbox" data-c="${K === "challenge" ? "tickrow" : K === "step" ? "step" : "task"}" data-id="${t.id ?? gid}" ${K === "challenge" ? `data-p="${t.period}"` : K === "step" ? `data-i="${t.index}"` : ""} ${t.done ? "checked" : ""} ${dis} aria-label="${esc(t.text)}">`;
+  const sub = K === "plan" ? t.step : K === "step" || K === "todo" ? t.goal : K === "value" ? "Check-in" : `${cap(t.unit)} ${t.done && t.off == null ? t.streak : t.streak + 1} / ${t.count}`;
+  return `<div class="wtask ${t.done ? "done" : ""} ${t.off ? "off" : ""}"><span class="r1">${box}${t.goal_id ? `<button type="button" class="glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span>${esc(t.text)}</span>`}</span>
+      ${sub ? `<span class="ws">${esc(sub)}</span>` : ""}
+      ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours ? num1(t.hours) + " h" : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`;
+}
+
 function weekView() {
   const W = S.week;
   if (!W) return loading();
@@ -433,11 +448,10 @@ function weekView() {
   const nDone = W.days.reduce((a, d) => a + d.tasks.filter((t) => t.done).length, 0);
   const today = todayStr();
   const days = W.days.map((d) => `<div class="win day ${d.date === today ? "today" : ""}"><span class="dn hud">${dLabel(d.date)}</span>
-    ${d.tasks.map((t) => `<div class="wtask ${t.done ? "done" : ""}"><span class="r1">${t.id ? `<input type="checkbox" data-c="task" data-id="${t.id}" ${t.done ? "checked" : ""} aria-label="${esc(t.text)}">` : ""}${t.goal_id ? `<button type="button" class="glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button>` : `<span>${esc(t.text)}</span>`}</span>
-      ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours ? num1(t.hours) + " h" : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`).join("")}</div>`).join("");
+    ${d.tasks.map(weekRow).join("")}</div>`).join("");
   const miles = S.ui.milesOpen
     ? `<section class="miles" aria-label="Weekly milestones"><div class="hd"><span class="hud">Milestones</span><button type="button" class="x" data-a="miles" aria-label="Collapse milestones">›</button></div>
-      ${W.milestones.length ? W.milestones.map((m) => `<div class="mile ${m.done ? "done" : ""}">${m.check != null ? `<input type="checkbox" data-c="step" data-id="${esc(m.goal_id)}" data-i="${m.check}" ${m.done ? "checked" : ""} aria-label="${esc(m.text)}">` : `<i class="mk2" aria-hidden="true">${m.done ? "✓" : ""}</i>`}<span><span class="a">${esc(m.text)}</span><button type="button" class="b glink" data-a="goal" data-id="${esc(m.goal_id)}">${esc(m.goal)}</button></span></div>`).join("") : `<div class="empty" style="color:var(--gold3)">—</div>`}</section>`
+      ${W.milestones.length ? W.milestones.map((m) => `<div class="mile ${m.done ? "done" : ""}">${m.check != null ? `<input type="checkbox" data-c="step" data-id="${esc(m.goal_id)}" data-i="${m.check}" ${m.done ? "checked" : ""} aria-label="${esc(m.text)}">` : `<i class="mk2" aria-hidden="true">${m.done ? "✓" : ""}</i>`}<span><span class="a">${esc(m.text)}</span><button type="button" class="b glink" data-a="goal" data-id="${esc(m.goal_id)}">${esc(m.goal)}</button>${m.step ? `<span class="c">${esc(m.step)}</span>` : ""}</span></div>`).join("") : `<div class="empty" style="color:var(--gold3)">—</div>`}</section>`
     : `<button type="button" class="milesrail hud" data-a="miles" aria-label="Open milestones"><span class="ar">‹ </span>Milestones</button>`;
   return `<div class="page">
     <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div class="grow"><div class="kicker hud">${MF[start.getMonth()]} · week ${wom} · ${nDone} tasks done</div>
@@ -551,7 +565,8 @@ async function barUp(e) {
   const d = drag; drag = null; barUp.at = Date.now();
   if (!d.moved) return barClick(d.id, e);
   const row = S.road.rows.find((x) => x.id === d.id), day = d.ns > todayStr() ? d.ns : todayStr();
-  await change(null, () => api("PATCH", gurl(d.id), { not_before: day }), `${row.name} starts from ${ddmm(day)}`, undoGoal(d.id));
+  const now = row.type === "planned" && day === todayStr();
+  await change(null, () => (now ? api("POST", gurl(d.id, "/start")) : api("PATCH", gurl(d.id), { not_before: day })), `${row.name} starts from ${ddmm(day)}`, undoGoal(d.id));
 }
 function barClick(id, e) {
   const R = S.road, order = R.rows.map((r) => r.id), gsel = S.ui.gsel, sel = gsel.includes(id);
@@ -949,6 +964,7 @@ document.addEventListener("change", (e) => {
     change(el, () => (done ? api("POST", gurl(id, "/measure"), { value: v }) : drop()), done ? `${t.text}: ${fmtVal(v, t)}` : "", done && drop);
   } else if (c === "fixtype") { const g = S.ui.fix[id]; g.type = el.value; g.err = ""; render(); saveDraft(g); }
   else if (c === "md") { const md = S.ui.modal; if (md.kind === "edit") md.v[el.dataset.k] = el.value; else md[el.dataset.k] = el.value; if (el.dataset.k === "src") render(); else patchModal(); if (md.kind === "edit") previewSoon(); }
+  else if (c === "qg") { S.ui.qg = el.value; render(); }
   else if (c === "impok") { S.ui.impOk = el.checked; render(); }
 });
 
@@ -962,6 +978,7 @@ document.addEventListener("input", (e) => {
   if (i && ["fix", "md", "mdstep"].includes(i)) return goalInput(e.target);
   if (e.target.id === "draft") { S.ui.draft = e.target.value; e.target.style.height = "40px"; e.target.style.height = Math.min(140, e.target.scrollHeight) + "px"; }
   if (e.target.id === "qa") S.ui.qa = e.target.value;
+  if (e.target.id === "qh") S.ui.qh = e.target.value;
   if (e.target.id === "mval") S.ui.mval = e.target.value;
 });
 
@@ -986,8 +1003,9 @@ document.addEventListener("submit", (e) => {
   }
   if (kind === "todo") {
     const text = S.ui.qa.trim(); if (!text) return;
-    S.ui.qa = "";
-    return guard(async () => { await api("POST", "/api/tasks", { text, day: S.today ? S.today.date : undefined }); await refresh(); });
+    const goal_id = S.ui.qg || undefined, h = parseFloat(String(S.ui.qh || "").replace(",", "."));
+    S.ui.qa = ""; S.ui.qg = ""; S.ui.qh = "";
+    return guard(async () => { await api("POST", "/api/tasks", { text, day: S.today ? S.today.date : undefined, goal_id, hours: isPlanned(goal_id) && h > 0 ? h : undefined }); await refresh(); });
   }
   if (kind === "chat") {
     const text = S.ui.draft.trim(); if (!text || S.ui.sending) return;

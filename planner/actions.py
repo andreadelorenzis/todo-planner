@@ -5,6 +5,7 @@ from .game import goal, goals, log, need, now_iso, parse_day, plan, replan
 from .goals import closed, deadline
 
 EPS = 0.01
+PLANNING = {"priority", "deadline", "hours", "week_max", "not_before", "pulled"}        # the fields that move the plan
 
 
 def _remember(g: dict) -> None:
@@ -26,7 +27,7 @@ def undo_goal(goal_id: str) -> None:
             if db.get("tasks", t["id"]):
                 db.update("tasks", t["id"], {"goal_id": goal_id, "hours": t["hours"]})
         log("goal", f"undone · {u['goal']['name']}")
-        replan()
+        replan((goal_id,))
 
 
 def _hist(g: dict, *events: tuple) -> list:
@@ -54,7 +55,7 @@ def set_task_done(task_id: int, done: bool, hours: float | None = None) -> dict:
             db.update("tasks", task_id, {"done_at": None, "xp": None, "worked": None})
             log("task", f"undone · {t['text']}")
         if g:
-            replan(today_too=False)
+            replan()
         return db.get("tasks", task_id)
 
 
@@ -64,22 +65,24 @@ def add_task(text: str, day: str | None = None, goal_id: str | None = None, hour
     if not text:
         raise ValueError("testo vuoto")
     if goal_id:
-        if not goal(goal_id):
+        g = goal(goal_id)
+        if not g:
             raise ValueError(f"obiettivo {goal_id} non trovato")
-        hours = float(hours) if hours and float(hours) > 0 else 1.0
+        hours = None if g.get("gtype") != "planned" else float(hours) if hours and float(hours) > 0 else 1.0
     data = {"text": text[:300], "day": (parse_day(day) or config.today()).isoformat(), "goal_id": goal_id or None,
             "hours": hours if goal_id else None, "source": source, "created_at": now_iso()}
     return change.insert("tasks", data) if change else db.insert("tasks", data)
 
 
-def link_task(task_id: int, goal_id: str, hours: float) -> None:
-    """A todo becomes extra work of a goal: the plan changes only when it is done."""
+def link_task(task_id: int, goal_id: str, hours: float | None = None) -> None:
+    """A todo becomes extra work of a goal: the plan changes only when it is done. Only planned goals take hours."""
     t, g = db.get("tasks", task_id), goal(goal_id)
     if not t or t["done_at"]:
         raise ValueError("attività non trovata")
-    if not g or g.get("gtype") != "planned" or closed(g) or not hours > 0:
-        raise ValueError("servono un obiettivo con ore di lavoro e le ore")
-    db.update("tasks", task_id, {"goal_id": goal_id, "hours": float(hours)})
+    plan_ = bool(g) and g.get("gtype") == "planned"
+    if not g or closed(g) or (plan_ and not (hours and hours > 0)):
+        raise ValueError("servono un obiettivo aperto e le ore")
+    db.update("tasks", task_id, {"goal_id": goal_id, "hours": float(hours) if plan_ else None})
 
 
 # ---------------------------------------------------------------- values, ticks, steps
@@ -213,7 +216,7 @@ def edit_fields(g: dict, p: dict) -> tuple[dict, list]:
             ev.append(("deadline", g.get("deadline"), d.isoformat()))
             data["deadline"] = d.isoformat()
     if "not_before" in p:
-        data["not_before"] = GO.iso(parse_day(p["not_before"]))
+        data.update(not_before=GO.iso(parse_day(p["not_before"])), pulled=None)
     if t == "planned":
         if p.get("add_hours"):
             data.update(_total(g, (GO.used_hours(g["id"]) if closed(g) else max(g.get("hours") or 0, GO.used_hours(g["id"])))
@@ -240,11 +243,11 @@ def edit_fields(g: dict, p: dict) -> tuple[dict, list]:
         data["source"] = sources.clean(dict(g, **data), p["source"])
         if data["source"] != g.get("source"):
             data["sync"] = None
-    if t == "checklist" and isinstance(p.get("steps"), list):
+    if t in ("checklist", "planned") and isinstance(p.get("steps"), list):
         old = {s["text"]: s for s in GO.checks(g)}
         cs = [(str(x.get("text") or "").strip()[:200], GO.iso(parse_day(x.get("date")))) for x in p["steps"]]
         data["checks"] = [{"text": x, "date": d, "done_at": (old.get(x) or {}).get("done_at")} for x, d in cs if x]
-        if not data["checks"]:
+        if not data["checks"] and t == "checklist":
             raise ValueError("serve almeno un passo")
     return data, ev
 
@@ -263,7 +266,18 @@ def edit(goal_id: str, p: dict, change: db.Change | None = None) -> None:
     if data.get("source"):
         from . import sources
         sources.sync(need(goal_id))
-    replan()
+    replan((goal_id,) if PLANNING & set(data) else ())
+
+
+def start(goal_id: str) -> None:
+    """The user starts a goal before the plan does: it gets hours from this week on, before the others."""
+    g = need(goal_id)
+    if g.get("gtype") != "planned" or closed(g) or g.get("state") == "fix":
+        raise ValueError("solo un obiettivo a ore aperto si può iniziare")
+    _remember(g)
+    db.update("goals", goal_id, {"pulled": config.today().isoformat()})
+    log("goal", "started · " + g["name"])
+    replan((goal_id,))
 
 
 def reopen(goal_id: str, hours: float | None = None, new_deadline: str | None = None) -> None:
@@ -295,7 +309,7 @@ def reopen(goal_id: str, hours: float | None = None, new_deadline: str | None = 
             data["checks"] = cs[:-1] + [dict(cs[-1], done_at=None)]
     db.update("goals", goal_id, dict(data, completed_at=None, failed_at=None, history=_hist(g, ("reopened", None, None), *ev)))
     log("goal", "reopened · " + g["name"])
-    replan()
+    replan((goal_id,))
 
 
 def preview(goal_id: str, p: dict) -> dict:
@@ -332,4 +346,4 @@ def set_dep(goal_id: str, dep: str, on: bool) -> None:
             raise ValueError("These two goals would wait for each other")
         deps.append(dep)
     db.update("goals", goal_id, {"deps": deps})
-    replan()
+    replan((goal_id,))

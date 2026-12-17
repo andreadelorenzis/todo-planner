@@ -74,11 +74,12 @@ def test_goal_that_does_not_fit_has_no_end():
 
 def test_daily_tasks_fit_the_day():
     days = [MON + timedelta(days=i) for i in range(7)]
-    ts = SP.week_tasks({"a": 12, "b": 8, "c": 4}, ["a", "b", "c"], "hunter", days)
+    ts = SP.spread({"a": 12, "b": 8, "c": 4}, ["a", "b", "c"], "hunter", days)
     assert sum(t["hours"] for t in ts) == 24 and all(date.fromisoformat(t["day"]).weekday() != 6 for t in ts)
     for d in days:
         mine = [t["hours"] for t in ts if t["day"] == d.isoformat()]
         assert sum(mine) <= 4 and len(mine) <= 5
-    # what is already done today leaves less room today
-    ts = SP.week_tasks({"a": 12}, ["a"], "hunter", days, (3.0, 2))
-    assert sum(t["hours"] for t in ts if t["day"] == MON.isoformat()) <= 1
+    assert all(isinstance(t["hours"], int) for t in ts)
+    # few days left: longer days, nothing left out, also on the rest day
+    assert sum(t["hours"] for t in SP.spread({"a": 12, "b": 8}, ["a", "b"], "hunter", days[5:])) == 20
+    assert [(t["day"], t["hours"]) for t in SP.spread({"a": 9}, ["a"], "hunter", days[6:])] == [("2031-01-12", 9)]

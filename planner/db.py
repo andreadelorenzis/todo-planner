@@ -59,6 +59,7 @@ COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
     # deleted in the app (removed_at is set too): the same line of the note does not bring it back
     ("deleted_at", "TEXT"),
     ("source", "TEXT"), ("sync", "TEXT"),      # the app the progress comes from (planner/sources.py)
+    ("pulled", "TEXT"),        # the day the user started it before the plan did
     ("added_at", "TEXT"))] + [     # added in the app: it is not in the note, so an import leaves it alone
     ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL")]
 

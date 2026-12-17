@@ -57,6 +57,9 @@ Le ore della settimana vanno prima ai P1, poi a P2 e P3, a parità alla scadenza
 quelli da cui dipende e non supera le sue ore massime a settimana. Da qui vengono le attività della settimana (il
 nome dell'obiettivo e le ore), le milestone settimanali e la fine prevista di ogni obiettivo.
 
+- **La settimana**: le ore di ogni obiettivo si decidono il lunedì, in numeri interi, e restano quelle fino a domenica. Un
+  task non fatto passa al giorno dopo e si somma agli altri; si può spuntare anche in anticipo, da Week.
+- **Start now** (pagina dell'obiettivo): lo inizia prima della data prevista, con ore già da questa settimana.
 - **Today**: si scrivono le ore lavorate (vuoto = quelle previste) e si spunta. Un todo non dà XP finché non è
   collegato a un obiettivo con Elabora.
 - **Roadmap**: Gantt (trascinare una barra sposta l'inizio) e Pert (trascinare dal pallino di un obiettivo a un

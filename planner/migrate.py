@@ -1,5 +1,6 @@
 """One-time migrations, at start-up and after a restore: the open todos of the old todo-planner (data/todo.txt), and
 the goals stored before the four goal types existed."""
+import math
 import re
 
 from . import actions, config, db, game, season as SP
@@ -54,6 +55,22 @@ def goal_types() -> None:
         game.log("migrate", f"{len(old)} goals given a type")
 
 
+def whole_hours_and_steps() -> None:
+    """The plan works in whole hours, and a planned goal shows all its steps, not only the dated ones."""
+    if db.kv_get("migrated_steps"):
+        return
+    with db.tx():
+        for g in db.q("SELECT * FROM goals WHERE gtype='planned' AND completed_at IS NULL AND failed_at IS NULL"):
+            have = {c["text"]: c for c in g.get("checks") or []}
+            cs = [c for s in g.get("steps") or [] if s.get("text") and (c := have.pop(s["text"][:200], None) or (
+                None if s.get("date") or s["text"].upper().startswith("BONUS") else {"text": s["text"][:200], "date": None, "done_at": None}))]
+            db.update("goals", g["id"], {"checks": cs + list(have.values()), "hours": float(math.ceil(g.get("hours") or 0))})
+        db.q("DELETE FROM tasks WHERE source='plan' AND done_at IS NULL")        # the week is planned again
+        db.q("DELETE FROM kv WHERE key IN ('planned_day','week_targets')")
+        db.kv_set("migrated_steps", game.now_iso())
+
+
 def run() -> None:
     old_todos()
     goal_types()
+    whole_hours_and_steps()

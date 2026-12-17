@@ -53,7 +53,7 @@ function activeView(G) {
     + `<div class="ggrid">${gs.map((g) => `<button type="button" class="win goal" data-a="goal" data-id="${esc(g.id)}">
       <span class="gh">${priBadge(g.priority)}${typeBadge(g.type)}${g.flag ? badge(g.flag, g.flag === "Overdue" ? "red" : "gold") : ""}</span>
       <span class="gn">${esc(g.name)}</span><span class="pbar"><i style="width:${Math.max(g.pct ? 2 : 0, 100 * g.pct).toFixed(1)}%"></i></span>
-      <span class="gx"><span>${esc(g.info)}</span><span>due ${ddmm(g.deadline)}</span></span></button>`).join("") || `<div class="empty">—</div>`}</div>`;
+      <span class="gx"><span>${esc(g.info)}</span><span>${g.starts ? `starts ${ddmm(g.starts)} · ` : ""}due ${ddmm(g.deadline)}</span></span></button>`).join("") || `<div class="empty">—</div>`}</div>`;
 }
 
 function closedView(G) {
@@ -150,7 +150,7 @@ function goalPage() {
   if (g.source) bs.push(badge(APPN[g.source.app]));
   if (g.source && !closed && g.sync && g.sync.error) bs.push(badge(g.sync.error, "red"));
   const end = closed ? kpi(g.failed ? "Failed" : "Completed", ddmm(g.closed_on), g.failed ? "dn" : "up") : "";
-  const exp = closed ? "" : kpi("Expected", g.expected ? ddmm(g.expected) : "—", g.late ? "dn" : "");
+  const exp = closed ? "" : (g.starts ? kpi("Starts", ddmm(g.starts), "gd") : "") + kpi("Expected end", g.expected ? ddmm(g.expected) : "—", g.late ? "dn" : "");
   const dl = kpi("Deadline", ddmm(g.deadline) || "—"), xp = kpi("XP", `${fmtN(g.xp)} / ${fmtN(g.max)}`, "xpc", g.stats);
   const pc = kpi("Progress", Math.round(100 * g.pct) + "%");
   let ks = "", chart = "";
@@ -176,7 +176,7 @@ function goalPage() {
       <button type="button" class="btn l" data-a="goal" data-id="${esc(nav(-1))}" aria-label="Previous goal" ${nav(-1) ? "" : "disabled"}>‹</button><button type="button" class="btn l" data-a="goal" data-id="${esc(nav(1))}" aria-label="Next goal" ${nav(1) ? "" : "disabled"}>›</button></div>
     <div class="gtop"><div class="gtt"><div class="gh">${bs.join("")}</div><h1 class="title hud">${esc(g.name)}</h1><div class="gdesc">${esc(g.text)}</div></div>
       <div class="row">${closed ? `<button type="button" class="btn l" data-a="reopen" data-id="${esc(g.id)}">Reopen</button>`
-        : `${t === "tracked" && !g.source ? `<button type="button" class="btn l primary hud" data-a="measure" data-id="${esc(g.id)}">Update value</button>` : ""}<button type="button" class="btn l" data-a="edit" data-id="${esc(g.id)}">Edit</button><button type="button" class="btn l" data-a="complete" data-id="${esc(g.id)}">Complete</button>`}<button type="button" class="btn l danger" data-a="gdelete" data-id="${esc(g.id)}">Delete</button></div></div>
+        : `${t === "tracked" && !g.source ? `<button type="button" class="btn l primary hud" data-a="measure" data-id="${esc(g.id)}">Update value</button>` : ""}${g.can_start ? `<button type="button" class="btn l primary hud" data-a="gstart" data-id="${esc(g.id)}">Start now</button>` : ""}<button type="button" class="btn l" data-a="edit" data-id="${esc(g.id)}">Edit</button><button type="button" class="btn l" data-a="complete" data-id="${esc(g.id)}">Complete</button>`}<button type="button" class="btn l danger" data-a="gdelete" data-id="${esc(g.id)}">Delete</button></div></div>
     <div class="kpis">${ks}</div>${chart}<div class="lists">${goalLists(g, closed)}</div></div>`;
 }
 
@@ -273,7 +273,7 @@ function goalLists(g, closed) {
   const link = (x) => `<button type="button" class="lr" data-a="goal" data-id="${esc(x.id)}"><span>${esc(x.name)}</span><span>${x.priority}</span></button>`;
   const out = [];
   if (g.next) out.push(box("Next tasks", closed ? [] : g.next.map((t) => row(dLabel(t.day), `${num1(t.hours)} h`))));
-  if (g.type !== "checklist" && g.checks.length) out.push(`<section class="win lst"><h2 class="hud">Dates</h2>${stepRows(g, closed)}</section>`);
+  if (g.type !== "checklist" && g.checks.length) out.push(`<section class="win lst"><h2 class="hud">Steps</h2>${stepRows(g, closed)}</section>`);
   if (g.track) {
     const past = g.track.rows.filter((r) => r.state === "done" || r.state === "missed").reverse();
     out.push(box("Check-ins", past.slice(0, 6).map((r) => row(r.value == null ? "Missed" : fmtVal(r.value, g.track.metric), ddmm(r.day)))));
@@ -364,6 +364,10 @@ function openEdit(g) {
     src: !g.source ? "" : g.source.what === "best" ? `best-${g.source.distance}` : g.source.what, km: g.source && g.source.min ? num1(g.source.min) : "", eur: g.source && g.source.max ? num1(g.source.max) : "", total: g.total ? "1" : "", cadence: g.cadence, count: g.count ?? "", steps: (g.checks || []).map((c) => ({ text: c.text, date: c.date || "" })) } };
   render();
 }
+function stepsBody(g, v, out) {
+  const steps = v.steps.filter((s) => s.text.trim()).map((s) => ({ text: s.text.trim(), date: s.date || null }));
+  if (JSON.stringify(steps) !== JSON.stringify(g.checks.map((c) => ({ text: c.text, date: c.date || null })))) out.steps = steps;
+}
 function editBody(md) {
   const { g, v } = md, out = {}, n = (x) => parseFloat(String(x).replace(",", ".")), fmt = (g.metric || {}).fmt;
   if (v.name.trim() && v.name.trim() !== g.name) out.name = v.name.trim();
@@ -372,14 +376,12 @@ function editBody(md) {
   if (g.type === "planned") {
     if (n(v.hours) > 0 && n(v.hours) !== g.hours) out.hours = n(v.hours);
     if (n(v.week_max) > 0 && n(v.week_max) !== g.week_max) out.week_max = n(v.week_max);
+    stepsBody(g, v, out);
   } else if (g.type === "tracked") {
     for (const k of ["start", "target"]) { const x = parseValue(v[k], fmt); if (Number.isFinite(x) && x !== (g.metric || {})[k]) out[k] = x; }
     if (v.cadence !== g.cadence) out.cadence = v.cadence;
   } else if (g.type === "challenge") { if (n(v.count) > 0 && n(v.count) !== g.count) out.count = Math.round(n(v.count)); if (!!v.total !== !!g.total) out.total = !!v.total; }
-  else {
-    const steps = v.steps.filter((s) => s.text.trim()).map((s) => ({ text: s.text.trim(), date: s.date || null }));
-    if (JSON.stringify(steps) !== JSON.stringify(g.checks.map((c) => ({ text: c.text, date: c.date || null })))) out.steps = steps;
-  }
+  else stepsBody(g, v, out);
   if (g.type === "tracked" || g.type === "challenge") {
     const was = g.source || null, src = !v.src ? null : v.src === "run_km" ? { what: "run_km", min: n(v.km) } : v.src === "spend" ? { what: "spend", max: n(v.eur) } : { what: "best", distance: +v.src.slice(5) };
     const key = (s) => (s ? [s.what, s.min || 0, s.max || 0, s.distance || 0].join() : "");
@@ -400,7 +402,7 @@ function editModal(md) {
   else if (g.type === "challenge") body = f("count", cap(UNIT[g.unit]), "width:100px") + sel("total", "Count", [["", "In a row"], ["1", "In total"]]);
   const srcs = sourcesOf(g);
   if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : "");
-  const steps = g.type !== "checklist" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Step" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove step">×</button></div>`).join("")}
+  const steps = g.type !== "checklist" && g.type !== "planned" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Step" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove step">×</button></div>`).join("")}
     <div><button type="button" class="btn l" data-a="mdstepadd">Add step</button></div></div>`;
   const fx = pv && g.type !== "tracked" && g.type !== "checklist" ? fxRows([["Expected end", pv.expected ? ddmm(pv.expected) : "—", pv.late]].concat(g.type === "planned" ? [["XP per hour", fmtN(pv.rate)]] : [])) : "";
   return mhead(typeBadge(g.type), "Edit goal") + `<div class="row">${f("name", "Name", "flex:1 1 280px", 'autocomplete="off" maxlength="80"')}${sel("priority", "Priority", [["P1", "P1"], ["P2", "P2"], ["P3", "P3"]])}</div>
@@ -430,12 +432,12 @@ function reopenModal(md) {
 
 // ---- a todo linked to a goal
 function elabModal(md) {
-  const gs = (S.goals ? S.goals.active : []).filter((g) => g.type === "planned"), h = parseFloat(String(md.hours).replace(",", "."));
+  const gs = openGoals(), work = !md.goal || isPlanned(md.goal), h = parseFloat(String(md.hours).replace(",", "."));
   return `<h2 class="hud mt">Link to a goal</h2><div class="gdesc">${esc(md.text)}</div>
-    <div class="row"><label class="lab" style="flex:1 1 260px">Goal<select class="field l" style="width:100%" data-c="md" data-k="goal" ${md.busy ? "disabled" : ""}><option value="">${md.busy ? "…" : "Choose a goal"}</option>${gs.map((g) => `<option value="${esc(g.id)}" ${md.goal === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>
-      <label class="lab">Hours<input id="md-hours" class="field l" style="width:100px" inputmode="decimal" autocomplete="off" data-i="md" data-k="hours" value="${esc(md.hours)}"></label></div>
+    <div class="row"><label class="lab" style="flex:1 1 260px">Goal<select class="field l" style="width:100%" data-c="md" data-k="goal"><option value="">Choose a goal</option>${gs.map((g) => `<option value="${esc(g.id)}" ${md.goal === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>
+      ${work ? `<label class="lab">Hours<input id="md-hours" class="field l" style="width:100px" inputmode="decimal" autocomplete="off" data-i="md" data-k="hours" value="${esc(md.hours)}"></label>` : ""}</div>
     ${md.busy ? `<div class="muted"><span class="spin"></span></div>` : ""}${merr(md)}
-    <div class="right"><button type="button" class="btn l" data-a="mclose">Cancel</button><button type="button" class="btn l primary hud" data-live data-a="elabok" ${md.goal && h > 0 && !md.busy ? "" : "disabled"}>Link</button></div>`;
+    <div class="right"><button type="button" class="btn l" data-a="mclose">Cancel</button><button type="button" class="btn l primary hud" data-live data-a="elabok" ${md.goal && (h > 0 || !work) ? "" : "disabled"}>Link</button></div>`;
 }
 
 const merr = (md) => `<div data-live class="err" role="alert">${esc(md.err || "")}</div>`;
@@ -519,6 +521,7 @@ const GA = {
   mdstepx: (el) => { S.ui.modal.v.steps.splice(+el.dataset.n, 1); render(); },
   mdsave: (el) => { const md = S.ui.modal, body = editBody(md), id = md.g.id; closeThen(el, () => api("PATCH", gurl(id), body), `${body.name || md.g.name} changed`, undoGoal(id)); },
   complete: (el) => { const g = goalOf(el.dataset.id); S.ui.modal = { kind: "confirm", title: "Complete", text: g.name, ok: `Complete · +${fmtN(g.max - g.xp)} XP`, run: (btn) => change(btn, () => api("POST", gurl(g.id, "/complete")), `${g.name} completed`, undoGoal(g.id)) }; render(); },
+  gstart: (el) => { const id = el.dataset.id, g = goalOf(id); change(el, () => api("POST", gurl(id, "/start")), `${g.name} started`, undoGoal(id)); },
   gadd: () => { S.ui.modal = { kind: "add", text: "", category: "", priority: "P2", type: "planned", date: "", err: "", busy: false }; render(); },
   gaddok: (el) => {
     const md = S.ui.modal; let id;
@@ -546,10 +549,10 @@ const GA = {
     const t = S.today.tasks.find((x) => x.id === +el.dataset.id), md = S.ui.modal = { kind: "elab", id: t.id, text: t.text, goal: "", hours: "", busy: true, err: "" };
     render();
     if (!S.goals) S.goals = await api("GET", "/api/goals");
-    try { const r = await api("POST", `/api/tasks/${t.id}/suggest`); md.goal = r.goal_id || ""; md.hours = md.hours || String(r.hours); } catch (e) { md.err = e.message; }
+    try { const r = await api("POST", `/api/tasks/${t.id}/suggest`); md.goal = md.goal || r.goal_id || ""; md.hours = md.hours || String(r.hours); } catch (e) { md.err = e.message; }
     md.busy = false; if (S.ui.modal === md) render();
   }),
-  elabok: (el) => { const md = S.ui.modal; closeThen(el, () => api("POST", `/api/tasks/${md.id}/link`, { goal_id: md.goal, hours: parseFloat(String(md.hours).replace(",", ".")) })); },
+  elabok: (el) => { const md = S.ui.modal; closeThen(el, () => api("POST", `/api/tasks/${md.id}/link`, { goal_id: md.goal, hours: parseFloat(String(md.hours).replace(",", ".")) || null })); },
 };
 
 // a first date for "Reschedule": the expected end when there is one, else a month from now

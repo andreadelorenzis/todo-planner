@@ -307,7 +307,7 @@ def test_todo_elabora(monkeypatch):
         t = next(t for t in rows("todo"))
         assert t["xp"] == 0 and t["hours"] is None
         monkeypatch.setattr(llm, "ask", lambda *a, **k: {"goal_id": "a", "hours": 1.4})
-        assert c.post(f"/api/tasks/{tid}/suggest", headers=H).json() == {"goal_id": "a", "hours": 1.5}
+        assert c.post(f"/api/tasks/{tid}/suggest", headers=H).json() == {"goal_id": "a", "hours": 1}
         assert c.post(f"/api/tasks/{tid}/link", headers=H, json={"goal_id": "a", "hours": 1.5}).status_code == 200
         assert GO.used_hours("a") == 0 and next(t for t in rows("todo"))["xp"] == 900
         r = c.post(f"/api/tasks/{tid}/done", headers=H, json={"done": True, "hours": 2}).json()
@@ -414,6 +414,130 @@ def test_milestones_are_computed():
     assert ms["a"]["text"].endswith("of 20 h") and ms["c"]["text"] == "Day 9 of 10"
     assert any(m["goal_id"] == "w" for m in game.week_view(date(2030, 12, 30))["milestones"])
     assert game.week_view(date(2030, 12, 16))["days"][0]["tasks"][0]["id"] is None     # the weeks to come are not stored
+
+
+def week(isolated=None):
+    """{goal: hours still to do this week}, and the same by day."""
+    by, days = {}, {}
+    for t in db.q("SELECT * FROM tasks WHERE source='plan' AND done_at IS NULL"):
+        by[t["goal_id"]] = by.get(t["goal_id"], 0) + t["hours"]
+        days.setdefault(t["day"], {})[t["goal_id"]] = t["hours"]
+    return by, days
+
+
+def three(isolated):
+    for i, gid in enumerate("abc"):
+        add(gid, "planned", hours=60, week_max=[10, 9, 8][i], priority=f"P{i + 1}", position=i)
+    at(isolated, 2030, 12, 16)      # a Monday
+    game.ensure_day()
+    return week()[0]
+
+
+def test_what_is_not_done_moves_on_until_sunday(isolated):
+    start = three(isolated)
+    assert set(start) == {"a", "b", "c"} and sum(start.values()) == 24 and all(h == int(h) for h in start.values())
+    monday = week()[1]["2030-12-16"]
+    tuesday = week()[1]["2030-12-17"]
+    at(isolated, 2030, 12, 17)
+    ts = {t["goal_id"]: t["hours"] for t in rows("plan")}
+    assert ts == {g: monday.get(g, 0) + tuesday.get(g, 0) for g in {*monday, *tuesday}}      # one row for each goal
+    for d in range(18, 23):
+        at(isolated, 2030, 12, d)
+        v = game.week_view(config.today())
+        assert week()[0] == start and {m["text"] for m in v["milestones"]} == {f"0 / {h:g} h" for h in start.values()}
+        assert not [t for x in v["days"] if x["date"] < f"2030-12-{d}" for t in x["tasks"] if not t["done"]]
+    assert {t["goal_id"]: t["hours"] for t in rows("plan")} == start                        # Sunday: all of it
+    for t in rows("plan"):
+        actions.set_task_done(t["id"], True)
+    assert not week()[0] and all(m["done"] for m in game.week_view(config.today())["milestones"])
+    at(isolated, 2030, 12, 23)
+    assert sum(week()[0].values()) == 0 and rows("plan") and sum(week()[0].values()) == 24
+
+
+def test_a_task_done_in_part_or_before_its_day(isolated):
+    start = three(isolated)
+    t = next(t for t in rows("plan") if t["goal_id"] == "a")
+    actions.set_task_done(t["id"], True, 1)
+    assert week()[0]["a"] == start["a"] - 1 and "a" not in week()[1].get("2030-12-16", {})
+    actions.set_task_done(t["id"], False)
+    assert week()[0] == start
+    later = [x for x in db.q("SELECT * FROM tasks WHERE source='plan' AND goal_id='a' ORDER BY day")][-1]
+    actions.set_task_done(later["id"], True)
+    assert week()[0]["a"] == start["a"] - later["hours"]
+    actions.set_task_done(actions.add_task("extra", goal_id="b", hours=3), True)        # a todo counts for the week
+    assert week()[0]["b"] == start["b"] - 3
+    actions.set_completed("c")                      # the others do not get more work
+    assert week()[0] == {"a": start["a"] - later["hours"], "b": start["b"] - 3}
+
+
+def test_a_change_of_a_goal_does_not_touch_the_others(isolated):
+    start = three(isolated)
+    at(isolated, 2030, 12, 19)
+    game.ensure_day()
+    actions.edit("a", {"name": "A"})
+    assert week()[0] == start and any(t["text"] == "A" for t in rows("plan"))
+    actions.edit("a", {"week_max": 4})
+    assert week()[0] == {**start, "a": 4}
+    actions.delete("a")
+    assert week()[0] == {k: v for k, v in start.items() if k != "a"}
+    actions.undo_goal("a")
+    assert week()[0] == {**start, "a": 4}
+
+
+def test_start_a_goal_before_the_plan(isolated):
+    for i in range(3):
+        add("abc"[i], "planned", hours=60, week_max=12, position=i)
+    add("late", "planned", priority="P3", hours=40, week_max=8, deadline="2031-12-31", deps=["a"], position=9,
+        checks=[{"text": "first", "date": None, "done_at": None}, {"text": "second", "date": None, "done_at": None}])
+    at(isolated, 2030, 12, 18)
+    game.ensure_day()
+    start = week()[0]
+    v = game.goal_view("late")
+    assert "late" not in start and v["starts"] > "2030-12-22" and v["can_start"]
+    # a todo of a goal that has not started gives progress anyway
+    actions.set_task_done(actions.add_task("x", goal_id="late", hours=2), True)
+    assert GO.used_hours("late") == 2 and game.status()["tot"] > 0
+    actions.start("late")
+    v = game.goal_view("late")
+    assert week()[0]["late"] >= 1 and not v["starts"] and not v["can_start"] and {**week()[0], "late": 0} == {**start, "late": 0}
+    assert next(t for t in game.week_view(config.today())["days"][3]["tasks"] if t["goal_id"] == "late")["step"] == "first"
+    assert any(t["goal_id"] == "late" for d in game.week_view(date(2030, 12, 23))["days"] for t in d["tasks"])
+    actions.undo_goal("late")
+    assert week()[0] == start
+    with pytest.raises(ValueError):
+        actions.start(add("w", "tracked", metric={"start": 0, "target": 1, "unit": "", "fmt": "n"}))
+
+
+def test_week_shows_challenges_steps_and_todos(isolated):
+    add("skin", "challenge", chal={"unit": "day", "count": 30, "hours": 0, "lost": []})
+    add("trip", "checklist", checks=[{"text": "book", "date": "2030-12-20", "done_at": None}, {"text": "go", "date": "2031-05-01", "done_at": None}])
+    at(isolated, 2030, 12, 16)
+    actions.add_task("pane")
+    actions.set_tick("skin", "2030-12-16", True)
+    at(isolated, 2030, 12, 18)
+    days = {d["date"][-2:]: {t["text"]: t for t in d["tasks"]} for d in game.week_view(config.today())["days"]}
+    assert days["16"]["skin"]["done"] and not days["17"]["skin"]["done"] and not days["17"]["skin"]["off"]     # can be ticked late
+    assert "pane" not in days["16"] and "pane" in days["18"] and "skin" in days["18"] and days["19"]["skin"]["off"]
+    assert "book" in days["20"] and "book" not in days["18"]
+    actions.set_check("trip", 0, True)
+    assert [t["text"] for d in game.week_view(config.today())["days"] for t in d["tasks"]].count("book") == 1
+
+
+def test_whole_hours_and_steps_of_old_goals():
+    add("a", "planned", hours=23.5, steps=[{"text": "x", "date": None}, {"text": "y", "date": "2031-01-01"}, {"text": "gone", "date": "2031-01-02"}],
+        checks=[{"text": "y", "date": "2031-01-01", "done_at": "2030-12-01"}])
+    migrate.run()
+    g = game.goal("a")
+    assert g["hours"] == 24 and [(c["text"], bool(c["done_at"])) for c in g["checks"]] == [("x", False), ("y", True)]
+
+
+def test_link_a_todo_to_a_goal_without_hours():
+    add("run", "challenge", chal={"unit": "week", "count": 8, "hours": 2, "lost": []})
+    tid = actions.add_task("corsa 10 km", goal_id="run")
+    t = rows("todo")[0]
+    assert t["goal"] == "run" and t["hours"] is None and t["xp"] == 0
+    actions.set_task_done(tid, True)
+    assert rows("todo")[0]["done"]
 
 
 # ---------------------------------------------------------------- proposals, API

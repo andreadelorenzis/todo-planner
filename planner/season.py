@@ -7,7 +7,7 @@ Difficulty sets the hours of a work day and the rest days. Every week, from toda
    waits for the goals it depends on and never takes more than its weekly maximum; one goal takes at most half of
    these hours while others are waiting, then the hours left go to whoever still has work.
 
-week_tasks() turns the hours of the running week into generic daily tasks.
+spread() turns the hours of a week into daily tasks, in whole hours.
 """
 import calendar
 import math
@@ -50,8 +50,9 @@ def _work_days(a: date, b: date, rest: tuple) -> int:
     return sum(1 for i in range((b - a).days + 1) if (a + timedelta(days=i)).weekday() not in rest)
 
 
-def pack(goals: list[dict], mode_id: str, start: date, end: date) -> dict:
-    """goals: {id, priority, position, deadline (date|None), deps, not_before (date|None), kind} and
+def pack(goals: list[dict], mode_id: str, start: date, end: date, first: dict | None = None) -> dict:
+    """first: {goal: hours} of the first week when they are already decided.
+    goals: {id, priority, position, deadline (date|None), deps, not_before (date|None), kind, pulled} and
       kind "work":  left (hours), week_max
       kind "habit": hours (a week), weeks (still to do), started
       kind "fixed": until (date): not packed, only goals that depend on it wait for that date
@@ -73,7 +74,7 @@ def pack(goals: list[dict], mode_id: str, start: date, end: date) -> dict:
 
     def key(gid):
         g = by_id[gid]
-        return PRIO.get(g.get("priority"), 3), g.get("deadline") or date.max, g.get("position") or 0
+        return not g.get("pulled"), PRIO.get(g.get("priority"), 3), g.get("deadline") or date.max, g.get("position") or 0
 
     w = monday(start)
     while w <= end and (left or habit):
@@ -112,7 +113,15 @@ def pack(goals: list[dict], mode_id: str, start: date, end: date) -> dict:
             avail -= h
             began.setdefault(gid, a)
 
-        active = sorted((gid for gid in left if ready(gid, w)), key=key)
+        fixed = first is not None and w == monday(start)
+        if fixed:
+            avail = 1e9
+            for gid in [x for x in first if x in left]:
+                h = min(first[gid], left[gid])
+                if h > EPS:
+                    row[gid], left[gid] = h, left[gid] - h
+                    began.setdefault(gid, a)
+        active = [] if fixed else sorted((gid for gid in left if ready(gid, w)), key=key)
         # a deadline that waiting one more week would miss jumps the queue, whatever the priority
         share = avail / 2
         urgent = []
@@ -142,30 +151,31 @@ def pack(goals: list[dict], mode_id: str, start: date, end: date) -> dict:
     return {"weeks": weeks, "finish": out, "began": began}
 
 
-def half(x: float) -> float:
-    return math.floor(x * 2 + 0.5) / 2
+def whole(h: float, left: float = 1e9) -> int:
+    """The hours of a goal in a week as a whole number; what finishes the goal is rounded up."""
+    return math.ceil(left - EPS) if h >= left - EPS else math.floor(h + 0.5)
 
 
-def week_tasks(hours: dict, order: list[str], mode_id: str, days: list[date], done_first: tuple[float, int] = (0, 0)) -> list[dict]:
-    """Generic tasks for the work days given, from the hours of each goal in the week. done_first: hours and tasks
-    already done on the first day. order: the goals by importance."""
-    m = mode(mode_id)
-    rest = {gid: half(h) or (0.5 if h > 0.05 else 0) for gid, h in hours.items()}
-    work = [d for d in days if d.weekday() not in m["rest"]]
-    out = []
+def work_days(days: list[date], mode_id: str) -> list[date]:
+    """The days with work; all of them when only rest days are left."""
+    return [d for d in days if d.weekday() not in mode(mode_id)["rest"]] or days
+
+
+def spread(hours: dict, order: list[str], mode_id: str, days: list[date]) -> list[dict]:
+    """Daily tasks for whole hours: nothing is left out, so with few days left the days are longer.
+    order: the goals by importance."""
+    rest = {gid: h for gid, h in hours.items() if h > 0}
+    work, out = work_days(days, mode_id), []
     for i, d in enumerate(work):
-        cap, room = m["hours"], m["tasks"][1]
-        if i == 0 and d == days[0]:
-            cap, room = cap - done_first[0], room - done_first[1]
         n = len(work) - i
-        for gid in sorted((x for x in order if rest.get(x, 0) > 0), key=lambda x: (-rest[x], order.index(x))):
-            if room <= 0 or cap < 0.5:
-                break
-            h = min(rest[gid], max(1.0, half(rest[gid] / n + 0.24)), half(cap - 0.24) or 0.5)
-            out.append({"day": d.isoformat(), "goal_id": gid, "hours": h})
-            rest[gid] -= h
-            cap -= h
-            room -= 1
+        cap = math.ceil(sum(rest.values()) / n)
+        for gid in sorted(rest, key=lambda x: (-rest[x], order.index(x))):
+            h = min(rest[gid], math.ceil(rest[gid] / n), cap)
+            if h > 0:
+                out.append({"day": d.isoformat(), "goal_id": gid, "hours": h})
+                rest[gid] -= h
+                cap -= h
+        rest = {gid: h for gid, h in rest.items() if h > 0}
     return out
 
 

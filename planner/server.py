@@ -187,7 +187,7 @@ def task_suggest(task_id: int):
 
 class LinkIn(BaseModel):
     goal_id: str
-    hours: float
+    hours: float | None = None
 
 
 @app.post("/api/tasks/{task_id}/link", dependencies=auth)
@@ -317,7 +317,7 @@ def goal_reopen(goal_id: str, body: GoalIn):
 
 @app.post("/api/goals/{goal_id}/{action}", dependencies=auth)
 def goal_action(goal_id: str, action: str):
-    fn = {"complete": actions.set_completed, "fail": actions.fail, "restart": actions.restart, "undo": actions.undo_goal}.get(action)
+    fn = {"complete": actions.set_completed, "fail": actions.fail, "restart": actions.restart, "start": actions.start, "undo": actions.undo_goal}.get(action)
     if not fn:
         raise HTTPException(404, "azione sconosciuta")
     return _changed(lambda: fn(goal_id))
@@ -430,7 +430,7 @@ def set_difficulty(body: DifficultyIn):
     db.kv_set("difficulty", body.mode)
     if old != body.mode:
         game.log("difficulty", f"{season.MODES[old]['name'] if old in season.MODES else 'none'} → {season.MODES[body.mode]['name']}")
-    game.replan()
+    game.replan(anew=old != body.mode)
     return {"ok": True, "difficulty": body.mode}
 
 

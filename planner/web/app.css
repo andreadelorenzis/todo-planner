@@ -88,6 +88,9 @@ form.add input{flex-grow:1;min-width:0}
 .wtask .r2 span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wtask .r2 b{color:var(--accent2);font-size:12px;white-space:nowrap;flex-shrink:0}
 .wtask.done{opacity:.55}.wtask.done .r1 span{text-decoration:line-through}
+.wtask .ws{color:var(--muted);font-size:11px;overflow-wrap:anywhere}.wtask.off{opacity:.6}.wtask.off input{cursor:default}
+.mile .c{display:block;font-size:11px;color:var(--gold3);opacity:.85;margin-top:2px}
+form.add select{flex:0 1 220px;min-width:0}
 .miles{padding:10px;display:flex;flex-direction:column;gap:9px;min-height:560px;border-radius:6px;border:1px solid rgba(255,200,97,.55);background:linear-gradient(180deg,rgba(70,48,8,.55),rgba(30,20,4,.75));box-shadow:0 0 22px rgba(255,190,80,.15)}
 .miles .hd{display:flex;align-items:baseline;gap:6px}
 .miles .hd span{font-size:15px;font-weight:700;color:var(--gold2);flex-grow:1}
@@ -525,3 +528,4 @@ h2.mt{margin:0;font-size:25px;font-weight:700;line-height:1.2;letter-spacing:.04
   .dstats{grid-column:1/-1;gap:6px}.dstats>span{padding:6px 8px}.dstats b{font-size:15px}.dl{font-size:11px}
   .dgo,.dsw{width:100%;min-width:0;height:52px}
 }
+@media (max-width:600px){form.add{flex-wrap:wrap}form.add input#qa{flex:1 1 100%}form.add select{flex:1 1 0}}

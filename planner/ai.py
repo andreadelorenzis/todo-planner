@@ -8,6 +8,7 @@
 
 The plan of the season costs nothing: it is the algorithm of planner/season.py.
 """
+import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -224,7 +225,7 @@ def columns(e: dict, g: dict, year: int, keys: set, fixed: bool = False) -> dict
     measurable = fixed or (bool(e.get("measurable", True)) and not (kind != "checklist" and g.get("tbd")))
     ask = None
     if kind == "planned":
-        out["hours"] = _num(e.get("hours"), 0.5, 1000) or 20.0
+        out["hours"] = float(math.ceil(_num(e.get("hours"), 0.5, 1000) or 20))
         out["week_max"] = _num(e.get("week_max"), 0.5, 60) or 6.0
     elif kind == "tracked":
         out["cadence"] = e.get("cadence") if e.get("cadence") in ("week", "month") else "month"
@@ -246,7 +247,7 @@ def columns(e: dict, g: dict, year: int, keys: set, fixed: bool = False) -> dict
         out["checks"] = steps or [{"text": x[:200], "date": None, "done_at": None} for x in texts] \
             or [{"text": out["name"], "date": None, "done_at": None}]
     else:
-        out["checks"] = [s for s in steps if s["date"]]
+        out["checks"] = [s for s in steps if s["date"] or (kind == "planned" and not s["text"].upper().startswith("BONUS"))]
     out["deadline"] = dl
     out["gold"] = 1 if e.get("gold") and out["metric"] else 0
     miss = ([] if measurable else ["measurable"]) + ([] if dl else ["time"])
@@ -295,7 +296,7 @@ def suggest(g: dict, year: int, seen: list[str]) -> str:
     return text
 
 
-def estimate_hours(g: dict) -> float:
+def estimate_hours(g: dict) -> int:
     """The hours of focused work still needed. Raises llm.AIError."""
     done = db.q("SELECT text, COALESCE(worked,hours,0) h FROM tasks WHERE goal_id=? AND done_at IS NOT NULL AND source<>'plan' "
                 "ORDER BY done_at DESC LIMIT 20", (g["id"],))
@@ -307,7 +308,7 @@ def estimate_hours(g: dict) -> float:
                      "and the user says it is not finished yet.\n"
                      + ("Work done:\n" + "\n".join(f"- {t['text']} ({t['h']:g} h)" for t in done) + "\n" if done else "")
                      + "hours: how many more hours it needs.", _obj({"hours": {"type": "number"}}), timeout=120)
-    return SP.half(_num(out.get("hours"), 0.5, 500) or 5.0) or 0.5
+    return max(1, math.floor((_num(out.get("hours"), 0.5, 500) or 5) + 0.5))
 
 
 def link_todo(text: str, gs: list[dict]) -> dict:
@@ -318,7 +319,7 @@ def link_todo(text: str, gs: list[dict]) -> dict:
                      "unrelated to the goals). hours: hours of focused work the todo takes.",
                      _obj({"goal_id": _S, "hours": {"type": "number"}}), timeout=120)
     ok = out.get("goal_id") in {g["id"] for g in gs}
-    return {"goal_id": out["goal_id"] if ok else None, "hours": SP.half(_num(out.get("hours"), 0.5, 100) or 1.0) or 0.5}
+    return {"goal_id": out["goal_id"] if ok else None, "hours": max(1, math.floor((_num(out.get("hours"), 0.5, 100) or 1) + 0.5))}
 
 
 # ---------------------------------------------------------------- the check of "To fix"
