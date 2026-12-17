@@ -110,8 +110,12 @@ def pack_input(g: dict) -> dict | None:
         return None
     today = config.today()
     t = g.get("gtype") or "planned"
+    # the dates the user chose count more than the goals it depends on; an end already passed is no longer a plan
+    end_by = parse_day(g.get("end_by")) if t == "planned" else None
+    end_by = end_by if end_by and end_by >= today else None
+    free = g.get("pulled") or end_by or (t != "planned" and g.get("not_before"))
     base = {"id": g["id"], "priority": g["priority"], "position": g["position"] or 0, "deadline": deadline(g),
-            "deps": [] if g.get("pulled") else g.get("deps") or [], "pulled": bool(g.get("pulled")),
+            "deps": [] if free else g.get("deps") or [], "end_by": end_by, "pulled": bool(g.get("pulled")),
             "not_before": None if g.get("pulled") else parse_day(g.get("not_before"))}
     if t == "challenge":
         c = GO.challenge(g, today)
@@ -173,9 +177,12 @@ def week_plan(fresh: tuple = (), anew: bool = False) -> dict:
         days = [wk + timedelta(days=i) for i in range(7)]
         rest = SP.MODES.get(mode_id, SP.MODES["hunter"])["rest"]
         part = sum(1 for d in days if d >= today and d.weekday() not in rest) / (7 - len(rest))
+        now = _pack(by_id, today)["weeks"].get(wk.isoformat(), {}) if any(by_id[x].get("end_by") for x in new) else {}
         for gid in new & set(worked):
             x = SP.whole(row.get(gid, 0), start[gid]["left"])
-            if not h.get(gid):
+            if by_id[gid]["end_by"]:        # placed by the user: its part from today on
+                x = math.ceil(worked[gid]) + SP.whole(now.get(gid, 0), by_id[gid]["left"])
+            elif not h.get(gid):
                 x = math.ceil(worked[gid]) + math.floor(x * part + 0.5)
                 if start[gid]["pulled"]:
                     x = max(x, math.ceil(worked[gid]) + 1)
@@ -209,13 +216,13 @@ def plan(mode_id: str | None = None, change: dict | None = None) -> dict:
         wait = max((e + timedelta(days=1) for e in ends if e), default=None)
         if x["kind"] == "fixed":
             end = dl or season_end()
-            start = min(max(GO.began(g), wait or date.min), end)
+            start = min(x["not_before"] or max(GO.began(g), wait or date.min), end)
         elif x["kind"] == "habit":
             c = x["chal"]
             if c["first"]:
                 start, end = c["first"], c["end"]
             else:
-                start = max(d for d in (res["began"].get(gid), wait, today) if d)
+                start = max(x["not_before"], today) if x["not_before"] else max(d for d in (res["began"].get(gid), wait, today) if d)
                 first = GO.period(start, c["unit"])
                 end = GO.last_day(GO.step(first, c["unit"], c["count"] - 1), c["unit"])
                 if c["total"] and g.get("source"):      # the months still without data can count too
@@ -271,6 +278,8 @@ def replan(fresh: tuple = (), anew: bool = False) -> None:
         if same:
             db.q("UPDATE tasks SET day=? WHERE source='plan' AND done_at IS NULL AND day<? AND day>=?", (ds, ds, wk.isoformat()))
         db.q("DELETE FROM tasks WHERE source='plan' AND done_at IS NULL" + (" AND day<?" if same else ""), (ds,) if same else ())
+        for gid in fresh:       # its dates may have changed: new days for its hours
+            db.q("DELETE FROM tasks WHERE source='plan' AND done_at IS NULL AND goal_id=?", (gid,))
         rows: dict[str, list] = {}
         for t in db.q("SELECT * FROM tasks WHERE source='plan' AND done_at IS NULL ORDER BY day, id"):
             mine = rows.setdefault(t["goal_id"], [])
@@ -303,7 +312,8 @@ def replan(fresh: tuple = (), anew: bool = False) -> None:
         worked = {t["goal_id"] for t in db.q("SELECT goal_id FROM tasks WHERE done_at LIKE ? AND goal_id IS NOT NULL", (ds + "%",))}
         for later in (False, True):         # a goal already worked on today goes on tomorrow
             part = {gid: h for gid, h in new.items() if (gid in worked and len(left) > 1) == later}
-            for t in SP.spread(part, order, difficulty() or "hunter", left[1:] if later else left):
+            placed = {gid: (by_id[gid]["not_before"], by_id[gid]["end_by"]) for gid in part if by_id[gid]["not_before"] or by_id[gid]["end_by"]}
+            for t in SP.spread(part, order, difficulty() or "hunter", left[1:] if later else left, placed):
                 db.insert("tasks", {"text": goal(t["goal_id"])["name"], "day": t["day"], "goal_id": t["goal_id"],
                                     "hours": t["hours"], "source": "plan", "created_at": now_iso(), "position": order.index(t["goal_id"])})
         for gid in order:
@@ -519,7 +529,7 @@ def _goal_rows(d: date, pl: dict) -> list[dict]:
                 pass
             elif mine:
                 out.append(dict(row, done=True, value=mine[-1]["value"]))
-            elif s["due"] or (m.get("start") is None and not s["measures"]):
+            elif (g.get("not_before") or "") <= ds and (s["due"] or (m.get("start") is None and not s["measures"])):
                 out.append(dict(row, due=s["due"]["day"] if s["due"] else ds, late=s["late"]))
         cs = GO.checks(g)
         per = int(x / len(cs)) if t == "checklist" and cs else 0
@@ -657,6 +667,11 @@ def roadmap_view() -> dict:
         item = {"id": g["id"], "name": g["name"], "priority": g["priority"], "type": g.get("gtype"), "start": min(a, b),
                 "end": b, "pct": pct(g, inp), "done": bool(g.get("completed_at")), "steps": steps}
         if item["start"] <= last:
+            # what the user can change by hand: the start of what has not begun yet, the end of what has one
+            kind, free = i["kind"] if i else "", bool(i) and not paused(g)
+            begun = kind == "work" and GO.used_hours(g["id"]) > 0 or kind == "habit" and bool(GO.challenge(g, config.today())["first"])
+            item.update(move=free and not begun, stretch=free and kind != "habit", to=None if b > "9998" else b,
+                        left=GO.left_hours(g) if kind == "work" else None)
             rows.append(dict(item, start=max(item["start"], first), end=min(b, last), over=b > last))
         if i:
             nodes.append(dict(item, end=GO.iso(i["end"]), deadline=g.get("deadline"), slack=i["slack"], crit=i["crit"], late=i["late"],
@@ -773,7 +788,7 @@ def goal_view(goal_id: str) -> dict:
     by_id = {x["id"]: x for x in goals()}
     link = lambda x: {"id": x["id"], "name": x["name"], "priority": x["priority"]}  # noqa: E731
     out = {**r, "complexity": g["complexity"], "note": g["text"], "week_max": g.get("week_max"), "began": g.get("began"),
-           "cadence": g.get("cadence") or "month", "history": list(reversed(g.get("history") or [])),
+           "not_before": g.get("not_before"), "end_by": g.get("end_by"), "cadence": g.get("cadence") or "month", "history": list(reversed(g.get("history") or [])),
            # a later date written in the note ("data limite") stays visible
            "hard": max([d for d in notes.dates(g["text"]) if d > (g.get("deadline") or "9")], default=None),
            "checks": [{"i": k, "text": s["text"], "date": s.get("date"), "done": bool(s.get("done_at"))}

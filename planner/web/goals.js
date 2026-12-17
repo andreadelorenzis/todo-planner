@@ -360,7 +360,7 @@ function previewSoon() {
 // ---- edit
 function openEdit(g) {
   const m = g.metric || {};
-  S.ui.modal = { kind: "edit", g, v: { name: g.name, priority: g.priority, deadline: g.deadline || "", hours: g.hours ?? "", week_max: g.week_max ?? "", start: showValue(m.start, m.fmt), target: showValue(m.target, m.fmt),
+  S.ui.modal = { kind: "edit", g, v: { name: g.name, priority: g.priority, deadline: g.deadline || "", hours: g.hours ?? "", week_max: g.week_max ?? "", not_before: g.not_before || "", end_by: g.end_by || "", start: showValue(m.start, m.fmt), target: showValue(m.target, m.fmt),
     src: !g.source ? "" : g.source.what === "best" ? `best-${g.source.distance}` : g.source.what, km: g.source && g.source.min ? num1(g.source.min) : "", eur: g.source && g.source.max ? num1(g.source.max) : "", total: g.total ? "1" : "", cadence: g.cadence, count: g.count ?? "", steps: (g.checks || []).map((c) => ({ text: c.text, date: c.date || "" })) } };
   render();
 }
@@ -376,6 +376,7 @@ function editBody(md) {
   if (g.type === "planned") {
     if (n(v.hours) > 0 && n(v.hours) !== g.hours) out.hours = n(v.hours);
     if (n(v.week_max) > 0 && n(v.week_max) !== g.week_max) out.week_max = n(v.week_max);
+    for (const k of ["not_before", "end_by"]) if (v[k] !== (g[k] || "")) out[k] = v[k] || null;
     stepsBody(g, v, out);
   } else if (g.type === "tracked") {
     for (const k of ["start", "target"]) { const x = parseValue(v[k], fmt); if (Number.isFinite(x) && x !== (g.metric || {})[k]) out[k] = x; }
@@ -397,7 +398,8 @@ function editModal(md) {
   const f = (k, l, w, extra = 'inputmode="decimal" autocomplete="off"') => `<label class="lab" style="${w}">${l}<input id="md-${k}" class="field l" style="width:100%" data-i="md" data-k="${k}" value="${esc(v[k])}" ${extra}></label>`;
   const sel = (k, l, opts) => `<label class="lab">${l}<select class="field l" data-c="md" data-k="${k}">${opts.map(([a, b]) => `<option value="${a}" ${v[k] === a ? "selected" : ""}>${b}</option>`).join("")}</select></label>`;
   let body = "";
-  if (g.type === "planned") body = f("hours", "Hours in all", "width:130px") + f("week_max", "Most hours a week", "width:150px");
+  if (g.type === "planned") body = f("hours", "Hours in all", "width:130px") + f("week_max", "Most hours a week", "width:150px")
+    + f("not_before", "Starts", "width:170px", 'type="date"') + f("end_by", "Ends", "width:170px", `type="date" min="${todayStr()}"`);
   else if (g.type === "tracked") body = f("start", "Start", "width:120px") + f("target", "Target", "width:120px") + sel("cadence", "Check-in", [["month", "Every month"], ["week", "Every week"]]);
   else if (g.type === "challenge") body = f("count", cap(UNIT[g.unit]), "width:100px") + sel("total", "Count", [["", "In a row"], ["1", "In total"]]);
   const srcs = sourcesOf(g);

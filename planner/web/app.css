@@ -117,6 +117,8 @@ form.add select{flex:0 1 220px;min-width:0}
 .track .now{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--gold);box-shadow:0 0 6px var(--gold)}
 .bar{position:absolute;top:2px;height:20px;border-radius:2px;cursor:grab;display:flex;align-items:center;padding:0 8px;font-size:11px;color:#04060D;font-weight:600;white-space:nowrap;overflow:hidden;background:rgba(79,195,255,.45);user-select:none;touch-action:none}
 .bar[data-mv=""]{cursor:pointer}
+.bar[data-st="1"]::after,.bar[data-mv="1"][data-st="1"]::before{content:"";position:absolute;top:4px;bottom:4px;width:2px;border-radius:1px;background:#fff;box-shadow:0 0 2px #04060D;z-index:1;pointer-events:none}
+.bar[data-st="1"]::after{right:3px}.bar[data-mv="1"][data-st="1"]::before{left:3px}
 .bar .fill{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,#4FC3FF,#BDF0FF);box-shadow:0 0 10px rgba(79,195,255,.6)}
 .bar .pc{position:relative}.bar .pc.lo{color:#fff;text-shadow:0 0 3px #04060D,0 0 3px #04060D}
 .bar.sel{outline:2px solid #fff;outline-offset:2px}

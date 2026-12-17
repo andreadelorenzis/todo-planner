@@ -39,7 +39,7 @@ def _row_from(ng: dict, est: dict, season: int, old: dict | None) -> dict:
     if not old:
         return dict(r, began=config.today().isoformat(), history=[])
     r["began"] = old.get("began") or config.today().isoformat()
-    for k in ("completed_at", "failed_at", "not_before"):
+    for k in ("completed_at", "failed_at", "not_before", "end_by", "pulled"):
         r[k] = old.get(k)
     done = {s["text"]: s.get("done_at") for s in old.get("checks") or []}
     r["checks"] = [dict(s, done_at=done.get(s["text"])) for s in r["checks"] or []]

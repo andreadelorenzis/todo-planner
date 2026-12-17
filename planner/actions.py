@@ -5,7 +5,7 @@ from .game import goal, goals, log, need, now_iso, parse_day, plan, replan
 from .goals import closed, deadline
 
 EPS = 0.01
-PLANNING = {"priority", "deadline", "hours", "week_max", "not_before", "pulled"}        # the fields that move the plan
+PLANNING = {"priority", "deadline", "hours", "week_max", "not_before", "end_by", "pulled"}        # the fields that move the plan
 
 
 def _remember(g: dict) -> None:
@@ -218,6 +218,11 @@ def edit_fields(g: dict, p: dict) -> tuple[dict, list]:
     if "not_before" in p:
         data.update(not_before=GO.iso(parse_day(p["not_before"])), pulled=None)
     if t == "planned":
+        if "end_by" in p:
+            e, s = parse_day(p["end_by"]), parse_day(data.get("not_before", g.get("not_before")))
+            if e and (e < config.today() or (s and e < s)):
+                raise ValueError("la fine viene prima dell'inizio")
+            data["end_by"] = GO.iso(e)
         if p.get("add_hours"):
             data.update(_total(g, (GO.used_hours(g["id"]) if closed(g) else max(g.get("hours") or 0, GO.used_hours(g["id"])))
                                + float(p["add_hours"]), ev))
@@ -225,6 +230,8 @@ def edit_fields(g: dict, p: dict) -> tuple[dict, list]:
             data.update(_total(g, float(p["hours"]), ev))
         if "week_max" in p:
             data["week_max"] = float(p["week_max"]) if p["week_max"] else None
+            if data["week_max"] != g.get("week_max") and "end_by" not in p:
+                data["end_by"] = None       # the pace decides the end again
     elif t == "tracked":
         m = dict(g.get("metric") or {}, **{k: float(p[k]) for k in ("start", "target") if p.get(k) is not None})
         if m != g.get("metric"):

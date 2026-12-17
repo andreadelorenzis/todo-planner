@@ -489,10 +489,9 @@ function roadView() {
     const left = Math.max(0, posPct(rg, r.start)), right = Math.min(100, posPct(rg, iso(addDays(pday(r.end), 1))));
     const cls = ["bar", sel ? "sel" : "", gsel.length && !sel ? "dim" : ""].join(" ");
     const lane = r.steps.map((st) => `<span class="due ${st.done ? "ok" : ""} ${gsel.length && !sel ? "dim" : ""}" style="left:${Math.max(0, Math.min(100, posPct(rg, st.due)))}%" data-tip="${esc(`<b>${esc(st.text)}</b><br>${ddmm(st.due)}`)}"></span>`).join("");
-    const move = r.type === "planned" || r.type === "challenge";
     return `<div class="grow-row"><button type="button" class="gname glink" data-a="goal" data-id="${esc(r.id)}" title="${esc(r.name)}"><b class="hud">${r.priority}</b>${esc(r.name)}</button>
       <div class="track ${lane ? "lane" : ""}">${mlines}${nowL >= 0 && nowL <= 100 ? `<span class="now" style="left:${nowL}%"></span>` : ""}${lane}
-        <div class="${cls}" data-bar="${esc(r.id)}" data-mv="${move && !r.done ? 1 : ""}" data-s="${r.start}" data-e="${r.end}" style="left:${left}%;width:${Math.max(0.8, right - left)}%" title="${esc(r.name)} · ${ddmm(r.start)} → ${ddmm(r.end)}">
+        <div class="${cls}" data-bar="${esc(r.id)}" data-mv="${r.move ? 1 : ""}" data-st="${r.stretch ? 1 : ""}" data-s="${r.start}" data-e="${r.end}" style="left:${left}%;width:${Math.max(0.8, right - left)}%" title="${esc(r.name)} · ${ddmm(r.start)} → ${ddmm(r.end)}">
           <span class="fill" style="width:${(r.done ? 100 : 100 * r.pct).toFixed(1)}%"></span><span class="pc ${r.done || r.pct >= 0.12 ? "" : "lo"}">${r.done ? 100 : Math.round(100 * r.pct)}%</span></div></div></div>`;
   }).join("");
   // the plan below: what each goal reaches in the selected months, filtered by the selected goals
@@ -536,38 +535,59 @@ function roadView() {
     </section></div>`;
 }
 
-// gantt bars: drag to change when the goal starts, click to filter
+// gantt bars: drag the middle to move the goal, an end to change that date; click to filter
 let drag = null;
+// the part of the bar under the pointer: "s" start, "e" end, "m" the whole bar, "" nothing to change
+function barPart(bar, x) {
+  const r = bar.getBoundingClientRect(), mv = !!bar.dataset.mv, st = !!bar.dataset.st, edge = Math.min(12, r.width / 3);
+  if (st && x >= r.right - edge) return "e";
+  if (mv && st && x <= r.left + edge) return "s";
+  return mv ? "m" : "";
+}
 function barDown(e) {
   const bar = e.target.closest("[data-bar]");
   if (!bar || e.button > 0) return;
-  const track = bar.parentElement, rg = roadRange();
-  drag = { bar, id: bar.dataset.bar, can: !!bar.dataset.mv, x0: e.clientX, w: track.getBoundingClientRect().width, rg,
-    s: bar.dataset.s, e: bar.dataset.e, moved: false, ev: e };
+  drag = { bar, id: bar.dataset.bar, part: barPart(bar, e.clientX), x0: e.clientX, w: bar.parentElement.getBoundingClientRect().width, rg: roadRange(), moved: false };
   bar.setPointerCapture(e.pointerId);
 }
 function barMove(e) {
-  if (!drag || !drag.can) return;
+  if (!drag) {
+    const bar = e.target.closest && e.target.closest("[data-bar]");
+    if (bar) bar.style.cursor = { s: "ew-resize", e: "ew-resize", m: "grab", "": "pointer" }[barPart(bar, e.clientX)];
+    return;
+  }
   const dx = e.clientX - drag.x0;
-  if (Math.abs(dx) > 4) drag.moved = true;
-  if (!drag.moved) return;
-  const dd = Math.round(dx / drag.w * drag.rg.days);
-  let s = pday(drag.s), en = pday(drag.e);
-  s = addDays(s, dd); en = addDays(en, dd);
-  drag.ns = iso(s); drag.ne = iso(en);
-  const left = posPct(drag.rg, drag.ns), right = posPct(drag.rg, iso(addDays(en, 1)));
+  if (!drag.part || (!drag.moved && Math.abs(dx) <= 4)) return;
+  drag.moved = true;
+  const row = S.road.rows.find((x) => x.id === drag.id), today = todayStr(), last = iso(addDays(drag.rg.b, -1));
+  const by = (d, n) => iso(addDays(pday(d), n)), lo = (p, q) => (p < q ? p : q), hi = (p, q) => (p > q ? p : q);
+  let dd = Math.round(dx / drag.w * drag.rg.days), s = row.start, en = row.to || row.end;
+  if (drag.part === "m") { dd = Math.max(dd, Math.min(0, daysBetween(s, today))); dd = Math.min(dd, daysBetween(s, last)); s = by(s, dd); en = by(en, dd); }
+  else if (drag.part === "s") s = lo(hi(by(s, dd), lo(s, today)), lo(en, last));
+  else en = lo(hi(by(row.end, dd), hi(s, today)), last);
+  drag.ns = s; drag.ne = en;
+  const left = posPct(drag.rg, s), right = Math.min(100, posPct(drag.rg, by(en, 1)));
   drag.bar.style.left = left + "%"; drag.bar.style.width = Math.max(0.8, right - left) + "%";
   drag.bar.classList.add("dragging");
-  drag.bar.title = `${ddmm(drag.ns)} → ${ddmm(drag.ne)}`;
+  const from = hi(s, today), week = row.left ? Math.round(row.left / Math.max(1, (daysBetween(from, en) + 1) / 7)) : 0;
+  drag.bar.title = "";
+  tipAt(`<b>${ddmm(s)} → ${ddmm(en)}</b>${row.left ? `<br>${week || "< 1"} h a week` : ""}`, e.clientX, e.clientY);
 }
 async function barUp(e) {
   if (!drag) return;
   const d = drag; drag = null; barUp.at = Date.now();
   if (!d.moved) return barClick(d.id, e);
-  const row = S.road.rows.find((x) => x.id === d.id), day = d.ns > todayStr() ? d.ns : todayStr();
-  const now = row.type === "planned" && day === todayStr();
-  await change(null, () => (now ? api("POST", gurl(d.id, "/start")) : api("PATCH", gurl(d.id), { not_before: day })), `${row.name} starts from ${ddmm(day)}`, undoGoal(d.id));
+  hideTip();
+  const row = S.road.rows.find((x) => x.id === d.id), end = row.to || row.end;
+  if (d.ns === row.start && d.ne === end) return render();
+  const body = {};
+  if (row.move && (d.part !== "e" || row.type === "planned")) body.not_before = d.ns;
+  if (row.type === "planned") body.end_by = row.to || d.part === "e" ? d.ne : null;
+  else if (row.type !== "challenge" && d.ne !== end) body.deadline = d.ne;
+  await change(null, () => api("PATCH", gurl(d.id), body), `${row.name} · ${ddmm(d.ns)} → ${ddmm(d.ne)}`, undoGoal(d.id));
 }
+// the browser took the gesture: nothing changes
+function barCancel() { if (!drag) return; drag = null; hideTip(); render(); }
 function barClick(id, e) {
   const R = S.road, order = R.rows.map((r) => r.id), gsel = S.ui.gsel, sel = gsel.includes(id);
   let n;
@@ -1027,6 +1047,7 @@ document.addEventListener("submit", (e) => {
 document.addEventListener("pointerdown", (e) => { if (e.target.closest("[data-bar]")) barDown(e); });
 document.addEventListener("pointermove", barMove);
 document.addEventListener("pointerup", barUp);
+document.addEventListener("pointercancel", barCancel);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.status) guard(() => refresh()); });
 window.addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz = setTimeout(render, 150); });
 
@@ -1037,10 +1058,11 @@ setInterval(() => {
 }, 12000);
 
 // tooltips of the roadmap steps: [data-tip] shows its text near the pointer
-function showTip(el, x, y) {
+const showTip = (el, x, y) => tipAt(el.dataset.tip, x, y);
+function tipAt(html, x, y) {
   let t = document.getElementById("tip");
   if (!t) { t = document.createElement("div"); t.id = "tip"; t.className = "win tip"; t.setAttribute("role", "tooltip"); document.body.appendChild(t); }
-  t.innerHTML = el.dataset.tip;
+  t.innerHTML = html;
   t.style.display = "block";
   const w = t.offsetWidth, h = t.offsetHeight;
   t.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x + 12)) + "px";
@@ -1048,6 +1070,7 @@ function showTip(el, x, y) {
 }
 function hideTip() { const t = document.getElementById("tip"); if (t) t.style.display = "none"; }
 document.addEventListener("pointermove", (e) => {
+  if (drag) return;
   const el = e.target.closest && e.target.closest("[data-tip]");
   if (el && e.pointerType === "mouse") showTip(el, e.clientX, e.clientY); else if (e.pointerType === "mouse") hideTip();
 });

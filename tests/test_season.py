@@ -83,3 +83,14 @@ def test_daily_tasks_fit_the_day():
     # few days left: longer days, nothing left out, also on the rest day
     assert sum(t["hours"] for t in SP.spread({"a": 12, "b": 8}, ["a", "b"], "hunter", days[5:])) == 20
     assert [(t["day"], t["hours"]) for t in SP.spread({"a": 9}, ["a"], "hunter", days[6:])] == [("2031-01-12", 9)]
+
+
+def test_a_goal_placed_by_the_user():
+    placed = goal("p", 40, "P3", week_max=2, not_before=date(2031, 1, 15), end_by=date(2031, 2, 12))
+    r = SP.pack([goal("a", 300), placed], "hunter", MON, END)
+    assert r["began"]["p"] == date(2031, 1, 15) and r["finish"]["p"] == date(2031, 2, 12)
+    mine = [r["weeks"][(MON + timedelta(days=7 * i)).isoformat()].get("p", 0) for i in range(7)]
+    assert mine[0] == mine[6] == 0 and round(sum(mine)) == 40 and mine[2] == mine[3] == mine[4] == 9.6
+    assert round(r["weeks"]["2031-01-20"]["a"] + 9.6, 1) == 24
+    days = SP.spread({"p": 5, "a": 4}, ["a", "p"], "hunter", [MON + timedelta(days=i) for i in range(7)], {"p": (date(2031, 1, 9), date(2031, 1, 10))})
+    assert {t["day"]: t["hours"] for t in days if t["goal_id"] == "p"} == {"2031-01-09": 3, "2031-01-10": 2}

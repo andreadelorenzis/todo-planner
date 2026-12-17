@@ -219,6 +219,7 @@ class GoalIn(BaseModel):
     complexity: int | None = None
     deadline: str | None = None
     not_before: str | None = None
+    end_by: str | None = None       # planned: the end chosen by the user; null = the plan decides
     hours: float | None = None
     add_hours: float | None = None
     week_max: float | None = None

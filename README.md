@@ -62,7 +62,9 @@ nome dell'obiettivo e le ore), le milestone settimanali e la fine prevista di og
 - **Start now** (pagina dell'obiettivo): lo inizia prima della data prevista, con ore già da questa settimana.
 - **Today**: si scrivono le ore lavorate (vuoto = quelle previste) e si spunta. Un todo non dà XP finché non è
   collegato a un obiettivo con Elabora.
-- **Roadmap**: Gantt (trascinare una barra sposta l'inizio) e Pert (trascinare dal pallino di un obiettivo a un
+- **Roadmap**: Gantt (il centro di una barra la sposta, gli estremi cambiano inizio e fine: le ore si dividono tra le due
+  date, prima degli altri obiettivi; in Edit, "Starts" e "Ends" vuoti ridanno la scelta al piano; per gli obiettivi
+  senza ore la fine è la scadenza; di una challenge si sposta solo l'inizio) e Pert (trascinare dal pallino di un obiettivo a un
   altro li collega; clic su una linea e cestino per scollegarli; i cicli sono rifiutati).
 - **Scadenza passata o ore finite**: l'obiettivo si ferma e chiede cosa fare (completare, aggiungere ore, nuova
   data, fallito). Le decisioni in sospeso e gli avvisi sono nella campanella.

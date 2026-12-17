@@ -666,3 +666,51 @@ def test_morning_push(monkeypatch, isolated):
 
 def test_dates_of_a_text():
     assert notes.dates("entro il 28/02/2031, max 31/03/2031") == ["2031-02-28", "2031-03-31"]
+
+
+def test_bars_of_the_roadmap(isolated):
+    add("a", "planned", hours=60, week_max=12)
+    add("b", "planned", hours=30, week_max=5, position=1, deps=["a"])
+    add("t", "tracked", metric={"start": 0, "target": 5, "unit": "", "fmt": "n"})
+    add("c", "challenge", chal={"unit": "day", "count": 10, "hours": 0, "lost": []})
+    at(isolated, 2030, 12, 18)
+    bar = lambda gid: next(r for r in game.roadmap_view()["rows"] if r["id"] == gid)  # noqa: E731
+    dates = lambda gid: (bar(gid)["start"], bar(gid)["end"])  # noqa: E731
+    was = dates("b")
+    assert bar("b")["move"] and bar("b")["stretch"] and bar("c")["move"] and not bar("c")["stretch"]
+    # both ends stay where they are put, also before the goal it depends on, and the next days too
+    actions.edit("b", {"not_before": "2030-12-19", "end_by": "2031-01-10"})
+    assert dates("b") == ("2030-12-19", "2031-01-10")
+    mine = [t for t in game.tasks_between(date(2030, 12, 16), date(2030, 12, 22)) if t["goal_id"] == "b"]
+    assert mine and min(t["day"] for t in mine) == "2030-12-19"
+    at(isolated, 2030, 12, 24)
+    game.ensure_day()
+    assert dates("b")[1] == "2031-01-10"
+    at(isolated, 2030, 12, 18)
+    # begun: only the end can change
+    actions.set_task_done(actions.add_task("x", goal_id="b", hours=2), True)
+    assert not bar("b")["move"] and bar("b")["stretch"]
+    actions.edit("b", {"end_by": "2031-03-10"})
+    assert dates("b")[1] == "2031-03-10"
+    actions.undo_goal("b")
+    assert dates("b")[1] == "2031-01-10"
+    # an empty end, or another weekly maximum, gives the choice back to the plan
+    actions.edit("b", {"week_max": 6})
+    assert game.need("b")["end_by"] is None and was
+    with pytest.raises(ValueError):
+        actions.edit("a", {"not_before": "2031-02-01", "end_by": "2031-01-20"})
+    actions.edit("t", {"not_before": "2031-01-05", "deadline": "2031-04-01"})
+    assert dates("t") == ("2031-01-05", "2031-04-01")
+    actions.edit("c", {"not_before": "2031-02-03"})
+    assert dates("c") == ("2031-02-03", "2031-02-12")
+
+
+def test_a_placed_end_that_passes_goes_on(isolated):
+    add("a", "planned", hours=60, week_max=12)
+    at(isolated, 2030, 12, 18)
+    actions.edit("a", {"not_before": "2030-12-18", "end_by": "2030-12-20"})
+    assert sum(t["hours"] for t in game.tasks_between(date(2030, 12, 18), date(2030, 12, 20))) == 60
+    for d in (21, 24):
+        at(isolated, 2030, 12, d)
+        game.ensure_day()
+        assert any(t["goal_id"] == "a" for t in rows("plan")) and game.plan()["info"]["a"]["end"] >= config.today()

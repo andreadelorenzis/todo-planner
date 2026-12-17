@@ -6,6 +6,8 @@ Difficulty sets the hours of a work day and the rest days. Every week, from toda
 2. the rest goes to the planned goals: P1 before P2 before P3, at equal priority the nearest deadline first; a goal
    waits for the goals it depends on and never takes more than its weekly maximum; one goal takes at most half of
    these hours while others are waiting, then the hours left go to whoever still has work.
+A goal the user placed on the roadmap (end_by) comes before all this: its hours are spread evenly between its two dates,
+whatever the priorities, the weekly maximum and the hours of a day; the others get what is left.
 
 spread() turns the hours of a week into daily tasks, in whole hours.
 """
@@ -53,8 +55,8 @@ def _work_days(a: date, b: date, rest: tuple) -> int:
 def pack(goals: list[dict], mode_id: str, start: date, end: date, first: dict | None = None) -> dict:
     """first: {goal: hours} of the first week when they are already decided.
     goals: {id, priority, position, deadline (date|None), deps, not_before (date|None), kind, pulled} and
-      kind "work":  left (hours), week_max
-      kind "habit": hours (a week), weeks (still to do), started
+      kind "work":  left (hours), week_max, end_by (date|None): placed by the user from not_before to end_by
+      kind "habit": hours (a week), weeks (still to do), started; with not_before it starts that day in any case
       kind "fixed": until (date): not packed, only goals that depend on it wait for that date
     Returns weeks {monday: {goal: hours}}, spans {goal: (start, end)}, finish {goal: date|None}."""
     m = mode(mode_id)
@@ -87,7 +89,7 @@ def pack(goals: list[dict], mode_id: str, start: date, end: date, first: dict | 
         for gid in sorted(habit, key=lambda x: (not (by_id[x].get("started") or x in began),) + key(x)):
             g = by_id[gid]
             running = g.get("started") or gid in began
-            if not running and (not ready(gid, w) or g["hours"] * days / 7 > budget + EPS):
+            if not running and (not ready(gid, w) or (not g.get("not_before") and g["hours"] * days / 7 > budget + EPS)):
                 continue
             h = min(g["hours"] * (b - a).days / 6 if (b - a).days < 6 else g["hours"], budget)
             budget -= h
@@ -120,8 +122,19 @@ def pack(goals: list[dict], mode_id: str, start: date, end: date, first: dict | 
                 h = min(first[gid], left[gid])
                 if h > EPS:
                     row[gid], left[gid] = h, left[gid] - h
-                    began.setdefault(gid, a)
-        active = [] if fixed else sorted((gid for gid in left if ready(gid, w)), key=key)
+                    began.setdefault(gid, max(a, by_id[gid].get("not_before") or a))
+        # goals with both dates chosen by the user: a part of their hours for every work day between the two
+        placed = [gid for gid in left if by_id[gid].get("end_by")]
+        for gid in placed:
+            s, e = max(by_id[gid].get("not_before") or a, a), max(by_id[gid]["end_by"], a)
+            if s > b:
+                continue
+            began.setdefault(gid, s)
+            if not fixed:
+                n, of = _work_days(s, min(e, b), m["rest"]), _work_days(s, e, m["rest"])
+                h = left[gid] if e <= b else left[gid] * n / of if of else 0
+                row[gid], left[gid], avail = h, left[gid] - h, max(0.0, avail - h)
+        active = [] if fixed else sorted((gid for gid in left if gid not in placed and ready(gid, w)), key=key)
         # a deadline that waiting one more week would miss jumps the queue, whatever the priority
         share = avail / 2
         urgent = []
@@ -143,7 +156,7 @@ def pack(goals: list[dict], mode_id: str, start: date, end: date, first: dict | 
         for gid in [x for x in left if left[x] <= EPS]:
             dl = by_id[gid].get("deadline")
             fits = dl and a <= dl <= b and row.get(gid, 0) <= m["hours"] * _work_days(a, dl, m["rest"]) + EPS
-            finish[gid] = dl if fits else b
+            finish[gid] = by_id[gid].get("end_by") or (dl if fits else b)
             del left[gid]
         weeks[w.isoformat()] = {gid: round(h, 2) for gid, h in row.items() if h > 0.05}
         w += timedelta(days=7)
@@ -161,11 +174,20 @@ def work_days(days: list[date], mode_id: str) -> list[date]:
     return [d for d in days if d.weekday() not in mode(mode_id)["rest"]] or days
 
 
-def spread(hours: dict, order: list[str], mode_id: str, days: list[date]) -> list[dict]:
+def spread(hours: dict, order: list[str], mode_id: str, days: list[date], placed: dict | None = None) -> list[dict]:
     """Daily tasks for whole hours: nothing is left out, so with few days left the days are longer.
-    order: the goals by importance."""
+    order: the goals by importance. placed: {goal: (first day, last day)}, the dates chosen by the user."""
     rest = {gid: h for gid, h in hours.items() if h > 0}
     work, out = work_days(days, mode_id), []
+    for gid, (s, e) in (placed or {}).items():
+        mine = [d for d in days if (not s or d >= s) and (not e or d <= e)]
+        h = rest.pop(gid, 0) if mine else 0
+        mine = work_days(mine, mode_id)
+        for i, d in enumerate(mine):
+            n = math.ceil(h / (len(mine) - i))
+            if n > 0:
+                out.append({"day": d.isoformat(), "goal_id": gid, "hours": n})
+                h -= n
     for i, d in enumerate(work):
         n = len(work) - i
         cap = math.ceil(sum(rest.values()) / n)

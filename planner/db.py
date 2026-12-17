@@ -60,6 +60,7 @@ COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
     ("deleted_at", "TEXT"),
     ("source", "TEXT"), ("sync", "TEXT"),      # the app the progress comes from (planner/sources.py)
     ("pulled", "TEXT"),        # the day the user started it before the plan did
+    ("end_by", "TEXT"),        # planned: the end the user chose on the roadmap; the hours are spread up to that day
     ("added_at", "TEXT"))] + [     # added in the app: it is not in the note, so an import leaves it alone
     ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL")]
 
