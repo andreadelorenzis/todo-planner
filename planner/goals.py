@@ -1,6 +1,7 @@
 """The four goal types and their progress, computed from the database.
 
-planned    hours of work: generic tasks made by the algorithm (planner/season.py)
+planned    hours of work: generic tasks made by the algorithm (planner/season.py). The goal of the Leetcode tracker
+           counts the steps of its problems instead (counted): the hours stay only inside the plan, as the room it takes
 tracked    a value entered at check-ins on fixed days (the 1st of the month, or every Monday, and the deadline)
 challenge  the same thing for N days, weeks or months, in a row or in total: one tick per period
 checklist  steps to tick, no hours
@@ -37,13 +38,38 @@ def began(g: dict) -> date:
 
 # ---------------------------------------------------------------- planned
 
+def counted(gid: str) -> dict | None:
+    """The steps of a goal that follows the Leetcode tracker (evidence.steps), None for the others."""
+    p = (db.kv_get("auto_profiles") or {}).get(gid) or {}
+    c = db.kv_get("auto_steps") if p.get("result") == "leetcode" else None
+    return c if c and c.get("of") else None
+
+
+def steps_between(c: dict, a: str, b: str) -> int:
+    """The steps from day a to day b, both included; below zero when problems went back."""
+    return sum(x["n"] for d, x in c["days"].items() if a <= d <= b)
+
+
+def _hours_of(gid: str, c: dict, n: int) -> float:
+    return ((db.get("goals", gid) or {}).get("hours") or 0) * n / c["of"]
+
+
+def in_steps(g: dict, c: dict, hours: float) -> int:
+    """Hours of the plan as steps, at least one."""
+    return max(1, P.round_half_up(hours * c["of"] / g["hours"])) if hours > 0 and g.get("hours") else 0
+
+
 def used_hours(gid: str) -> float:
+    if c := counted(gid):
+        return round(_hours_of(gid, c, c["steps"]), 2)
     return round(db.q1("SELECT COALESCE(SUM(COALESCE(worked,hours,0)),0) s FROM tasks WHERE goal_id=? AND done_at "
                        "IS NOT NULL", (gid,))["s"], 2)
 
 
 def week_hours(gid: str, monday: date) -> float:
     """The hours worked in the week of that Monday."""
+    if c := counted(gid):
+        return round(_hours_of(gid, c, steps_between(c, iso(monday), iso(monday + timedelta(days=6)))), 2)
     return round(db.q1("SELECT COALESCE(SUM(COALESCE(worked,hours,0)),0) s FROM tasks WHERE goal_id=? AND done_at>=? AND done_at<?",
                        (gid, iso(monday), iso(monday + timedelta(days=7))))["s"], 2)
 
@@ -206,4 +232,6 @@ def progress(g: dict) -> dict:
     if t == "checklist":
         cs = checks(g)
         return dict(base, done=sum(1 for c in cs if c.get("done_at")), total=len(cs))
+    if c := counted(g["id"]):
+        return dict(base, hours=g.get("hours") or 0, used=(g.get("hours") or 0) * c["steps"] / c["of"], steps=c["of"])
     return dict(base, hours=g.get("hours") or 0, used=used_hours(g["id"]), seg=g.get("seg"))

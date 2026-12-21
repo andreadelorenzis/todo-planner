@@ -244,21 +244,46 @@ def commits(d: date) -> list[dict]:
 OUTCOME = {"solo": "solved alone", "aiuto": "solved with help", "fail": "not solved"}
 
 
-def problems() -> list[dict]:
+def _tracker(what: str):
     url = os.environ.get("LEETCODE_URL")
     if not url:
-        return []
+        return None
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/problems", timeout=10) as r:
+        with urllib.request.urlopen(f"{url.rstrip('/')}/api/{what}", timeout=10) as r:
             return json.loads(r.read())
     except (OSError, ValueError):
-        return []
+        return None
 
 
-def solved() -> dict | None:
-    """{done, total}: the problems whose last attempt was solved alone."""
-    ps = problems()
-    return {"done": sum(1 for p in ps if p["attempts"] and p["attempts"][-1]["outcome"] == "solo"), "total": len(ps)} if ps else None
+def problems() -> list[dict]:
+    return _tracker("problems") or []
+
+
+def steps() -> dict | None:
+    """The progress of the Leetcode tracker, with or without help: a problem is worth a step for every interval of the
+    repetition it has reached (the first one when it is tried) and one when it is completed. A problem that goes back
+    to a shorter interval gives them back.
+    {steps, of, done, total, days: {day: {n, what}}, due: [{title, day}], next}; None if the tracker does not answer."""
+    ps, ladder = problems(), (_tracker("settings") or {}).get("ladder")
+    if not ps or not ladder:
+        return None
+    top, days, now, due = len(ladder) + 1, {}, 0, []
+    gap = lambda k: "completed" if k == top else f"{ladder[k - 1]} day" + ("s" if ladder[k - 1] > 1 else "")  # noqa: E731
+    for p in ps:
+        at = 0
+        for a in p["attempts"]:
+            m = re.search(r"\d+", a["result"])
+            to = ladder.index(int(m[0])) + 1 if m else top
+            d = days.setdefault(a["date"], {"n": 0, "what": []})
+            d["n"] += to - at
+            d["what"].append(f"{p['title']}: " + (f"new, {gap(to)}" if not at else f"{gap(at)} → {gap(to)}" if to != at else f"still {gap(to)}"))
+            at = to
+        now += at
+        if p.get("next_due"):
+            due.append({"title": p["title"], "day": p["next_due"]})
+    return {"steps": now, "of": top * len(ps), "done": sum(1 for p in ps if p["state"] == "done"), "total": len(ps),
+            "days": dict(sorted(days.items())), "due": sorted(due, key=lambda x: x["day"]),
+            "next": next((p["title"] for p in ps if not p["attempts"]), "")}
 
 
 # ---------------------------------------------------------------- the day

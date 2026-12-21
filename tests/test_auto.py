@@ -137,3 +137,52 @@ def test_days_before_the_season_are_only_shown(pc, isolated):
     assert [t["kind"] for t in game.week_view(DAY)["days"][2]["tasks"] if t.get("did")] == ["did"]
     with pytest.raises(ValueError):
         auto.analyze(date(2030, 12, 25))
+
+
+def tried(title, *results):
+    """A problem of the Leetcode tracker: (day, interval reached or None when completed)."""
+    return {"title": title, "state": "new" if not results else "learning" if results[-1][1] else "done", "next_due": "2030-12-20" if results and results[-1][1] else None,
+            "attempts": [{"date": f"2030-12-{d}", "outcome": "aiuto", "result": f"+{n} gg" if n else "completato"} for d, n in results]}
+
+
+def test_leetcode_counts_steps_not_hours(pc, monkeypatch):
+    db.update("goals", "leet", {"hours": 20, "seg": None})
+    db.kv_set("auto_profiles", {**db.kv_get("auto_profiles"), "leet": {"pc": True, "apps": [], "sites": [], "words": ["neetcode"], "result": "leetcode"}})
+    ps = [tried("A", ("16", 1), ("18", 7)), tried("B", ("18", 3)), tried("C", ("17", 7), ("18", 7)), tried("D")]
+    monkeypatch.setattr(evidence, "_tracker", lambda what: {"ladder": [1, 3, 7, 21]} if what == "settings" else ps)
+    game.ensure_day()
+    auto.count()
+    g, c = game.need("leet"), GO.counted("leet")
+    x = game.P.goal_value(g)
+    assert (c["steps"], c["of"], c["done"]) == (8, 20, 0) and {d[-2:]: v["n"] for d, v in c["days"].items()} == {"16": 1, "17": 3, "18": 4}
+    assert c["days"]["2030-12-18"]["what"] == ["A: 1 day → 7 days", "B: new, 3 days", "C: still 7 days"] and c["next"] == "D"
+    assert game.P.goal_xp(GO.progress(g)) == int(x * 8 / 20) and GO.used_hours("leet") == 8 and game.goal_row(g, game.plan())["info"] == "8 / 20 steps"
+    row = next(t for t in game.today_view()["tasks"] if t["goal_id"] == "leet" and t.get("did"))
+    assert row["done"] and row["kind"] == "plan" and row["hours"] is None and row["xp"] == round(x * 4 / 20) and row["did"]["steps"] == 4
+    m = next(m for m in game.week_view(DAY)["milestones"] if m["goal_id"] == "leet")
+    assert m["text"].startswith("8 / ") and m["text"].endswith(" steps")
+    assert not any("leet" in h for h in game.roadmap_view()["hours"].values())
+    # the AI reads the same day: the time changes nothing, and the steps are not counted twice
+    pc[0]["work"] = [{"goal_id": "leet", "items": [n_of("Two Sum")], "did": ["x"], "sure": "high"}]
+    assert [(a["what"][0], a["minutes"]) for a in auto.analyze(DAY)["activity"]] == [("A: 1 day → 7 days", 0)]
+    assert GO.used_hours("leet") == 8 and len(db.q("SELECT id FROM tasks WHERE goal_id='leet' AND done_at LIKE '2030-12-18%'")) == 1
+    # a problem that goes back takes its XP away, and a day with no step ahead has no task done
+    ps[0], ps[1] = tried("A", ("16", 7), ("18", 1)), tried("B")
+    auto.count()
+    assert game.P.goal_xp(GO.progress(g)) == int(x * 4 / 20) and not db.q("SELECT id FROM tasks WHERE goal_id='leet' AND done_at LIKE '2030-12-18%'")
+    lone = next(t for t in game.today_view()["tasks"] if t["kind"] == "did")
+    assert lone["xp"] == round(-x * 2 / 20) and lone["did"]["what"][0] == "A: 7 days → 1 day"
+    # by hand it gives nothing; every problem completed completes the goal
+    tid = actions.add_task("read", goal_id="leet", hours=3)
+    assert actions.set_task_done(tid, True)["xp"] == 0 and GO.used_hours("leet") == 4
+    ps[:] = [tried(t, ("18", None)) for t in "ABCD"]
+    auto.count()
+    assert game.need("leet")["completed_at"] and game.P.goal_xp(GO.progress(game.need("leet"))) == x
+
+
+def test_the_tracker_off_changes_nothing(pc, monkeypatch):
+    db.kv_set("auto_profiles", {"leet": {"pc": True, "words": [], "result": "leetcode"}})
+    db.kv_set("auto_steps", {"steps": 5, "of": 20, "done": 0, "total": 4, "days": {}, "due": [], "next": ""})
+    monkeypatch.setattr(evidence, "_tracker", lambda what: None)
+    auto.count()
+    assert GO.counted("leet")["steps"] == 5

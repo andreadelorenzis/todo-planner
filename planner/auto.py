@@ -191,6 +191,8 @@ def analyze(d: date) -> dict:
             ns = [n for n in q["items"] if n in by_n and (q["kind"] == "what" or n not in owner)]
             cand = [x for x in dict.fromkeys(q["goal_ids"]) if x in ids][:3]
             mins = sum(by_n[n]["min"] for n in ns)
+            if q["kind"] == "what" and cand and GO.counted(cand[0]):       # the tracker already says it
+                continue
             if not ns or not cand or mins < (MIN_WHAT if q["kind"] == "what" else 10) or asked >= MAX_QUESTIONS:
                 continue
             ok = len(q["pattern"].strip()) > 3 and any(q["pattern"].lower() in by_n[n]["text"].lower() for n in ns) \
@@ -242,14 +244,41 @@ def _runs(d: date, todos: list[dict]) -> None:
 
 
 def count() -> None:
-    """The problems solved in the Leetcode tracker, kept for the goal that counts them."""
-    if any(p.get("result") == LEETCODE for p in (db.kv_get("auto_profiles") or {}).values()):
-        if s := evidence.solved():
-            db.kv_set("auto_count", s)
+    """Reads the Leetcode tracker, without AI: the steps of its problems are the progress of the goal that follows it. A
+    day with steps ahead has its task done, a day without has not."""
+    g = next((g for g in goals() if profile(g["id"]).get("result") == LEETCODE and g.get("gtype") == "planned"), None)
+    s = evidence.steps() if g and not closed(g) else None
+    if not s or s == db.kv_get("auto_steps"):
+        return
+    gid, today = g["id"], config.today().isoformat()
+    with db.tx():
+        db.kv_set("auto_steps", s)
+        db.q("UPDATE activity SET own=0, task_id=NULL WHERE goal_id=?", (gid,))
+        since = ((db.get("seasons", season(), "year") or {}).get("started_at") or "")[:10]
+        ahead = {d: x["n"] for d, x in s["days"].items() if x["n"] > 0 and since <= d <= today}
+        rows = db.q("SELECT * FROM tasks WHERE goal_id=? AND done_at IS NOT NULL AND source IN ('plan','auto') ORDER BY id", (gid,))
+        for t in rows:
+            n = ahead.pop(t["done_at"][:10], 0)
+            if n:
+                db.update("tasks", t["id"], {"xp": step_xp(g, s, n), "worked": None})
+            elif t["source"] == "auto":
+                db.delete("tasks", t["id"])
+            else:
+                db.update("tasks", t["id"], {"done_at": None, "xp": None, "worked": None})
+        for d, n in ahead.items():
+            data = {"done_at": now_iso() if d == today else d + "T21:00:00", "xp": step_xp(g, s, n)}
+            t = db.q1("SELECT id FROM tasks WHERE goal_id=? AND day=? AND done_at IS NULL AND source='plan'", (gid, d))
+            if t:
+                db.update("tasks", t["id"], data)
+            else:
+                db.insert("tasks", {"text": g["name"], "day": d, "goal_id": gid, "source": "auto", "created_at": now_iso(), **data})
+        if s["steps"] >= s["of"]:
+            actions.set_completed(gid, remember=False)
+        replan()
 
 
-def counted(goal_id: str) -> dict | None:
-    return db.kv_get("auto_count") if profile(goal_id).get("result") == LEETCODE else None
+def step_xp(g: dict, c: dict, n: int) -> int:
+    return P.round_half_up(P.goal_value(g) * n / c["of"])
 
 
 # ---------------------------------------------------------------- activities and their tasks
@@ -276,7 +305,7 @@ def _attach(a: dict) -> None:
     g = goal(a["goal_id"])
     h = round(a["minutes"] / 60, 2)
     s = db.get("seasons", season(), "year") or {}
-    if not g or g.get("gtype") != "planned" or h <= 0 or a["day"] < (s.get("started_at") or "")[:10]:
+    if not g or g.get("gtype") != "planned" or GO.counted(g["id"]) or h <= 0 or a["day"] < (s.get("started_at") or "")[:10]:
         return
     hand = db.q1("SELECT id FROM tasks WHERE goal_id=? AND done_at LIKE ? AND source<>'auto'", (g["id"], a["day"] + "%"))
     if hand:
@@ -397,8 +426,26 @@ def view(a: dict, g: dict | None = None) -> dict:
                                              sorted(a["items"] or [], key=lambda i: -i["min"])[:6]]}
 
 
+def moved(g: dict, c: dict, d: str) -> dict:
+    """A day of the Leetcode tracker, as an activity."""
+    x = c["days"][d]
+    return {"id": f"s{d}", "day": d, "goal_id": g["id"], "goal": g["name"], "minutes": 0, "steps": x["n"], "what": x["what"], "how": "count",
+            "task_id": None, "seen": []}
+
+
+def shown(a: str, b: str) -> list[dict]:
+    """What was done between two days. The goal of the Leetcode tracker says its problems, never the time."""
+    out, c = [], {g["id"]: (g, s) for g in goals() if (s := GO.counted(g["id"]))}
+    for x in between(a, b):
+        if x["goal_id"] not in c:
+            out.append(view(x))
+        elif x["day"] not in c[x["goal_id"]][1]["days"]:
+            out.append(dict(view(x), minutes=0, seen=[dict(i, min=0) for i in view(x)["seen"]]))
+    return out + [moved(g, s, d) for g, s in c.values() for d in s["days"] if a <= d <= b]
+
+
 def day(ds: str) -> dict:
-    return {"day": ds, "at": (db.kv_get("auto_days") or {}).get(ds), "activity": [view(a) for a in between(ds, ds)], "questions": open_questions()}
+    return {"day": ds, "at": (db.kv_get("auto_days") or {}).get(ds), "activity": shown(ds, ds), "questions": open_questions()}
 
 
 def untick(task_id: int) -> bool:
@@ -417,7 +464,7 @@ def of_goal(goal_id: str) -> dict:
     p = profile(goal_id)
     return {"pc": p.get("pc", False), "found": p.get("apps", []) + p.get("sites", []) + p.get("words", []),
             "rules": [r["pattern"] for r in rules() if r["goal_id"] == goal_id],
-            "days": [view(a) for a in db.q("SELECT * FROM activity WHERE goal_id=? ORDER BY day DESC LIMIT 14", (goal_id,))]}
+            "days": sorted((v for v in shown("", "9999") if v["goal_id"] == goal_id), key=lambda v: v["day"], reverse=True)[:14]}
 
 
 def state() -> dict:
@@ -433,11 +480,13 @@ def add_to_rows(rows: list[dict], a: date, b: date) -> dict[str, list[dict]]:
     for r in rows:
         r["auto"] = r["kind"] == "todo" and r["done"] and r.get("id") in ticked
     lone: dict[str, list] = {}
-    for x in between(a.isoformat(), b.isoformat()):
-        v = view(x)
-        if x["task_id"] in by_task:
-            by_task[x["task_id"]]["did"] = v
+    for v in shown(a.isoformat(), b.isoformat()):
+        c = GO.counted(v["goal_id"]) if "steps" in v else None
+        r = next((r for r in by_task.values() if r["kind"] == "plan" and r["goal_id"] == v["goal_id"] and r["on"] == v["day"]), None) if c \
+            else by_task.get(v["task_id"])
+        if r:
+            r["did"] = v
         else:
-            lone.setdefault(x["day"], []).append({"id": None, "kind": "did", "text": v["goal"], "goal": "", "goal_id": x["goal_id"], "day": x["day"],
-                                                  "done": True, "xp": 0, "stats": "", "did": v})
+            lone.setdefault(v["day"], []).append({"id": None, "kind": "did", "text": v["goal"], "goal": "", "goal_id": v["goal_id"], "day": v["day"],
+                                                  "done": True, "xp": step_xp(goal(v["goal_id"]), c, v["steps"]) if c else 0, "stats": "", "did": v})
     return lone

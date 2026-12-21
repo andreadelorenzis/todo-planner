@@ -177,7 +177,7 @@ def task_done(task_id: int, body: DoneIn):
     g = game.goal(t.get("goal_id")) if t else None
     before = game.GO.left_hours(g) if g else None
     res = _changed(lambda: actions.set_task_done(task_id, body.done, body.hours))
-    res["result"] = {"goal": g["name"], "before": before, "left": game.GO.left_hours(g)} if g and g["gtype"] == "planned" else None
+    res["result"] = {"goal": g["name"], "before": before, "left": game.GO.left_hours(g)} if g and g["gtype"] == "planned" and not game.GO.counted(g["id"]) else None
     return res
 
 

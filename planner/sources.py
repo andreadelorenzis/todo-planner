@@ -170,6 +170,8 @@ def sync_all() -> None:
 
 def tick() -> None:
     """Called every minute by the scheduler."""
+    from . import auto
+    auto.count()        # the Leetcode tracker is on this PC: every minute
     stamp = int(config.now().timestamp() // (60 * EVERY))
     if db.kv_get("job_sources") != stamp:
         db.kv_set("job_sources", stamp)

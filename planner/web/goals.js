@@ -155,7 +155,7 @@ function goalPage() {
   const pc = kpi("Progress", Math.round(100 * g.pct) + "%");
   let ks = "", chart = "";
   if (t === "planned") {
-    ks = end + pc + (g.count_of ? kpi("Problems", `${g.count_of.done} / ${g.count_of.total}`) : "") + kpi("Hours", `${num1(g.used)} / ${num1(g.hours)}`) + exp + dl + xp;
+    ks = end + pc + (g.count_of ? kpi("Steps", `${g.count_of.steps} / ${g.count_of.of}`) + kpi("Problems completed", `${g.count_of.done} / ${g.count_of.total}`) : kpi("Hours", `${num1(g.used)} / ${num1(g.hours)}`)) + exp + dl + xp;
     chart = burnChart(g);
   } else if (t === "tracked") {
     const m = T.metric || g.metric;
@@ -188,6 +188,7 @@ const segs = (names) => `<div class="seg l">${names.map((n, k) => `<button type=
 const chartW = () => { const m = document.querySelector("main.mainc"); const w = (m ? m.clientWidth : window.innerWidth) - (window.innerWidth > 900 ? 96 : 60); return Math.max(300, Math.min(1180, w)); };
 
 function burnChart(g) {
+  const u = g.count_of ? "" : " h", name = g.count_of ? "Steps left" : "Hours left";
   const b = g.burn, W = chartW(), H = 320, L = 52, R = W - 14, T = 16, B = H - 34, closed = g.done || g.failed, today = todayStr();
   const last = [g.deadline, closed ? b.real[b.real.length - 1][0] : today].filter(Boolean).sort().pop();
   const days = Math.max(1, daysBetween(b.start, last)), top = Math.max(b.top, 1);
@@ -195,7 +196,7 @@ function burnChart(g) {
   const pts = (a) => a.map(([d, h]) => `${X(d).toFixed(1)},${Y(h).toFixed(1)}`).join(" ");
   const step = [0.5, 1, 2, 5, 10, 15, 20, 25, 50, 100, 200].find((s) => top / s <= 5) || 500;
   let out = "";
-  for (let h = 0; h <= top + 0.01; h += step) out += `<line x1="${L}" x2="${R}" y1="${Y(h)}" y2="${Y(h)}" class="gl"/><text x="${L - 8}" y="${Y(h) + 4}" text-anchor="end">${num1(h)} h</text>`;
+  for (let h = 0; h <= top + 0.01; h += step) out += `<line x1="${L}" x2="${R}" y1="${Y(h)}" y2="${Y(h)}" class="gl"/><text x="${L - 8}" y="${Y(h) + 4}" text-anchor="end">${num1(h)}${u}</text>`;
   const n = Math.max(2, Math.min(6, Math.floor(W / 130)));
   const nx = closed ? -999 : X(today);
   for (let k = 0; k <= n; k++) { const x = L + (R - L) * k / n; if (Math.abs(x - nx) > 62) out += `<text x="${x}" y="${H - 10}" text-anchor="${k === 0 ? "start" : k === n ? "end" : "middle"}">${ddmm(iso(addDays(pday(b.start), Math.round(days * k / n))))}</text>`; }
@@ -205,8 +206,8 @@ function burnChart(g) {
   if (!closed) out += `<line x1="${X(today)}" x2="${X(today)}" y1="${T}" y2="${B}" class="nowl"/>`;
   out += `<polygon points="${X(real[0][0])},${B} ${pts(real)} ${X(e[0])},${B}" class="area"/>`;
   out += `<polyline points="${pts(real)}" class="real"/><circle cx="${X(e[0])}" cy="${Y(e[1])}" r="5" fill="#fff"/>`;
-  return section("Hours left", `<div class="legs">${legend([["Hours left", "l-real"], ["Ideal pace", "l-ideal"]])}</div>`,
-    `<svg class="svgc" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Hours left: ${num1(e[1])} of ${num1(g.hours)}">${out}</svg>`);
+  return section(name, `<div class="legs">${legend([[name, "l-real"], ["Ideal pace", "l-ideal"]])}</div>`,
+    `<svg class="svgc" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${name}: ${num1(e[1])} of ${num1(b.total)}">${out}</svg>`);
 }
 
 function trackChart(g) {
@@ -274,7 +275,7 @@ function goalLists(g, closed) {
   const out = [];
   if (g.auto && g.auto.days.length) out.push(`<section class="win lst wide"><h2 class="hud">Done</h2>${g.auto.days.map((v) => `<div class="dr"><span class="hud">${dLabel(v.day)}</span>${didLine(v)}</div>`).join("")}</section>`);
   if (g.auto && g.auto.pc && !closed) out.push(`<section class="win lst"><h2 class="hud">Found in</h2><div class="chips">${g.auto.found.map((x) => `<span>${esc(x)}</span>`).join("")}${g.auto.rules.map((x) => `<span class="mine">${esc(x)}</span>`).join("")}</div></section>`);
-  if (g.next) out.push(box("Next tasks", closed ? [] : g.next.map((t) => row(dLabel(t.day), `${num1(t.hours)} h`))));
+  if (g.next) out.push(box("Next tasks", closed ? [] : g.next.map((t) => row(dLabel(t.day) + (t.steps && t.step ? ` · ${esc(t.step)}` : ""), t.steps ? plural(t.steps, "step") : `${num1(t.hours)} h`))));
   if (g.type !== "checklist" && g.checks.length) out.push(`<section class="win lst"><h2 class="hud">Steps</h2>${stepRows(g, closed)}</section>`);
   if (g.track) {
     const past = g.track.rows.filter((r) => r.state === "done" || r.state === "missed").reverse();
@@ -311,20 +312,20 @@ async function sendAnswer(body) {
 }
 function didModal(md) {
   const v = md.v;
-  return mhead(badge("Auto", "green"), v.goal) + mkpis([["Day", dLabel(v.day)], ["Time", v.minutes ? hm(v.minutes) : "—"]])
+  return mhead(badge("Auto", "green"), v.goal) + mkpis([["Day", dLabel(v.day)], v.how === "count" ? ["Progress", stepN(v.steps)] : ["Time", v.minutes ? hm(v.minutes) : "—"]])
     + (v.what.length ? `<ul class="whatl">${v.what.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : "") + seenRows(v.seen) + merr(md)
-    + `<div class="right"><button type="button" class="btn l danger" data-a="didno" data-id="${v.id}">Not this goal</button><button type="button" class="btn l primary hud" data-a="mclose">OK</button></div>`;
+    + `<div class="right">${v.how === "count" ? "" : `<button type="button" class="btn l danger" data-a="didno" data-id="${v.id}">Not this goal</button>`}<button type="button" class="btn l primary hud" data-a="mclose">OK</button></div>`;
 }
 function findDid(id) {
   const all = [].concat(S.today ? S.today.tasks : [], S.week ? S.week.days.flatMap((d) => d.tasks) : []).map((t) => t.did).concat(S.gd && S.gd.auto ? S.gd.auto.days : []);
-  return all.find((v) => v && v.id === id);
+  return all.find((v) => v && String(v.id) === String(id));
 }
 
 // ------------------------------------------------------------------ the modals of a goal
 const mhead = (b, t) => `<div class="mhead">${b}<h2 class="hud mt">${esc(t)}</h2></div>`;
 const mkpis = (rows) => `<div class="mk">${rows.map(([l, v]) => `<div>${l}<br><b class="hud">${v}</b></div>`).join("")}</div>`;
 const fxRows = (rows) => `<div class="fx">${rows.filter(Boolean).map(([a, b, bad]) => `<div><span>${a}</span><span class="${bad ? "bad" : ""}">${b}</span></div>`).join("")}</div>`;
-const sizeKpi = (g) => (g.type === "planned" ? ["Hours", `${num1(g.used)} / ${num1(g.hours)}`] : g.type === "tracked" ? ["Value", fmtVal(g.current, g.metric)]
+const sizeKpi = (g) => (g.count_of ? ["Steps", `${g.count_of.steps} / ${g.count_of.of}`] : g.type === "planned" ? ["Hours", `${num1(g.used)} / ${num1(g.hours)}`] : g.type === "tracked" ? ["Value", fmtVal(g.current, g.metric)]
   : g.type === "challenge" ? [g.total ? cap(UNIT[g.unit]) : "Streak", `${g.streak} / ${g.count}`] : ["Steps", g.info.replace(/ steps?$/, "")]);
 const WHYB = { deadline: ["Overdue", "red"], hours: ["Hours used up", "gold"], risk: ["At risk", "gold"], reached: ["Target reached", "green"], late: ["Late", "red"] };
 const decBadge = (d) => (d.kind === "missed" ? badge(missedLabel(d), "red") : badge(...WHYB[d.kind]));
@@ -357,7 +358,7 @@ function decOptions(md) {
   if (d.kind === "hours") return [full, { id: "add", t: "Add hours", r: "", f: [hoursF], body: { add_hours: H }, bad: !(H > 0),
     fx: () => [["Progress", `100% → ${Math.round(100 * g.used / (g.used + H))}%`], expected(pv), ...split()], msg: `${d.name}: ${md.hours} h added` }];
   if (d.kind === "risk") {
-    if (g.type === "planned") out.push({ id: "week", t: "More hours per week", r: `now ${num1(g.week_max || 0)} h`, f: [{ k: "week", l: "Hours per week", v: md.week }], body: { week_max: WK }, bad: !(WK > 0),
+    if (g.type === "planned" && !g.count_of) out.push({ id: "week", t: "More hours per week", r: `now ${num1(g.week_max || 0)} h`, f: [{ k: "week", l: "Hours per week", v: md.week }], body: { week_max: WK }, bad: !(WK > 0),
       fx: () => [expected(pv), ["Deadline", ddmm(g.deadline)], ...others()], msg: `${d.name}: ${md.week} h per week` });
     return out.concat([date]);
   }
@@ -433,7 +434,7 @@ function editModal(md) {
   const f = (k, l, w, extra = 'inputmode="decimal" autocomplete="off"') => `<label class="lab" style="${w}">${l}<input id="md-${k}" class="field l" style="width:100%" data-i="md" data-k="${k}" value="${esc(v[k])}" ${extra}></label>`;
   const sel = (k, l, opts) => `<label class="lab">${l}<select class="field l" data-c="md" data-k="${k}">${opts.map(([a, b]) => `<option value="${a}" ${v[k] === a ? "selected" : ""}>${b}</option>`).join("")}</select></label>`;
   let body = "";
-  if (g.type === "planned") body = f("hours", "Hours in all", "width:130px") + f("week_max", "Most hours a week", "width:150px")
+  if (g.type === "planned") body = (g.count_of ? "" : f("hours", "Hours in all", "width:130px") + f("week_max", "Most hours a week", "width:150px"))
     + f("not_before", "Starts", "width:170px", 'type="date"') + f("end_by", "Ends", "width:170px", `type="date" min="${todayStr()}"`);
   else if (g.type === "tracked") body = f("start", "Start", "width:120px") + f("target", "Target", "width:120px") + sel("cadence", "Check-in", [["month", "Every month"], ["week", "Every week"]]);
   else if (g.type === "challenge") body = f("count", cap(UNIT[g.unit]), "width:100px") + sel("total", "Count", [["", "In a row"], ["1", "In total"]]);
@@ -441,7 +442,7 @@ function editModal(md) {
   if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : "");
   const steps = g.type !== "checklist" && g.type !== "planned" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Step" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove step">×</button></div>`).join("")}
     <div><button type="button" class="btn l" data-a="mdstepadd">Add step</button></div></div>`;
-  const fx = pv && g.type !== "tracked" && g.type !== "checklist" ? fxRows([["Expected end", pv.expected ? ddmm(pv.expected) : "—", pv.late]].concat(g.type === "planned" ? [["XP per hour", fmtN(pv.rate)]] : [])) : "";
+  const fx = pv && g.type !== "tracked" && g.type !== "checklist" ? fxRows([["Expected end", pv.expected ? ddmm(pv.expected) : "—", pv.late]].concat(g.type === "planned" && !g.count_of ? [["XP per hour", fmtN(pv.rate)]] : [])) : "";
   return mhead(typeBadge(g.type), "Edit goal") + `<div class="row">${f("name", "Name", "flex:1 1 280px", 'autocomplete="off" maxlength="80"')}${sel("priority", "Priority", [["P1", "P1"], ["P2", "P2"], ["P3", "P3"]])}</div>
     <div class="row">${f("deadline", "Deadline", "width:170px", `type="date" min="${tomorrow()}"`)}${body}</div>${steps}<div data-live>${fx}</div>${merr(md)}
     <div class="right"><button type="button" class="btn l" data-a="mclose">Cancel</button><button type="button" class="btn l primary hud" data-live data-a="mdsave" ${Object.keys(editBody(md)).length ? "" : "disabled"}>Save</button></div>`;
@@ -459,7 +460,7 @@ function addModal(md) {
 
 // ---- reopen
 function reopenModal(md) {
-  const g = md.g, plan = g.type === "planned", h = parseFloat(String(md.hours).replace(",", ".")), rest = g.max - g.keep, off = !(md.date > todayStr()) || (plan && !(h > 0));
+  const g = md.g, plan = g.type === "planned" && !g.count_of, h = parseFloat(String(md.hours).replace(",", ".")), rest = g.max - g.keep, off = !(md.date > todayStr()) || (plan && !(h > 0));
   const zero = g.type === "challenge", keep = zero ? 0 : g.keep;
   const fx = [["XP now", g.xp === keep ? fmtN(g.xp) : `${fmtN(g.xp)} → ${fmtN(keep)}`]].concat(plan ? [["XP per hour", h > 0 ? fmtN(rest * 0.8 / h) : "—"], ["XP on completion", fmtN(rest * 0.2)]] : [["XP left", fmtN(g.max - keep)]], [["Total XP", fmtN(g.max)]]);
   return mhead(badge(g.failed ? "Failed" : "Completed", g.failed ? "red" : "green"), `Reopen ${g.name}`) + mkpis([[g.failed ? "Failed" : "Completed", ddmm(g.closed_on)], ["Deadline", ddmm(g.deadline)], sizeKpi(g), ["XP", `${fmtN(g.xp)} / ${fmtN(g.max)}`]])
@@ -493,7 +494,7 @@ const GMODALS = { dec: decModal, edit: editModal, reopen: reopenModal, add: addM
 
 // ------------------------------------------------------------------ notifications
 function decWhy(d) {
-  const size = d.type === "planned" ? `${num1(d.used)} / ${num1(d.hours)} h` : "";
+  const size = d.count_of ? `${d.count_of.steps} / ${d.count_of.of} steps` : d.type === "planned" ? `${num1(d.used)} / ${num1(d.hours)} h` : "";
   if (d.kind === "missed") return `${d.missed.slice(0, 3).map((p) => perLabel(p, d.unit)).join(", ")}${d.missed.length > 3 ? "…" : ""} · streak ${d.streak} / ${d.count}`;
   if (d.kind === "deadline") return [`Deadline was ${ddmm(d.deadline)}`, size].filter(Boolean).join(" · ");
   if (d.kind === "hours") return `${size} · deadline ${ddmm(d.deadline)}`;

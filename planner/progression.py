@@ -4,7 +4,8 @@ Everything is computed from the goals and their progress: the same data always g
 
 A goal, as this module takes it (a dict):
   id, priority (P1|P2|P3), complexity (1-3), shares ({stat: fraction}), completed (bool), gtype and its progress:
-  planned    hours (the estimate), used (hours worked), seg ({xp, hours} at the last change of the estimate)
+  planned    hours (the estimate), used (hours worked), seg ({xp, hours} at the last change of the estimate);
+             steps: the work is counted in steps, `used` is the part of the hours they are worth and can go down
   tracked    metric ({start, target}), current: the XP follow the value, also when it gets worse
   challenge  streak, count
   checklist  done, total
@@ -79,7 +80,9 @@ def metric_fraction(metric: dict, current) -> float:
 
 def hour_rate(g: dict) -> float:
     """XP of an hour of work of a planned goal: 80% of the XP not earned yet over the hours left at the last
-    change of the estimate."""
+    change of the estimate. With steps every one is worth the same, up to the whole goal."""
+    if g.get("steps"):
+        return goal_value(g) / float(g["hours"]) if g.get("hours") else 0.0
     seg = g.get("seg") or {}
     h0, xp0 = float(seg.get("hours") or 0), float(seg.get("xp") or 0)
     left = float(g.get("hours") or 0) - h0
@@ -87,6 +90,8 @@ def hour_rate(g: dict) -> float:
 
 
 def planned_xp(g: dict) -> float:
+    if g.get("steps"):
+        return hour_rate(g) * min(float(g.get("used") or 0), float(g.get("hours") or 0))
     seg = g.get("seg") or {}
     h0, xp0 = float(seg.get("hours") or 0), min(float(seg.get("xp") or 0), goal_value(g))
     used = float(g.get("used") or 0)

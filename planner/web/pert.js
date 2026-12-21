@@ -75,7 +75,7 @@ function pertPanel(n, M) {
   const list = (t, rows) => (rows.length ? `<div class="lst"><h3 class="hud">${t}</h3>${rows.join("")}</div>` : "");
   const work = n.type === "planned" || n.type === "challenge";
   return `<section class="win ppan"><div class="row"><span class="pri hud ${n.priority}">${n.priority}</span><h2 class="hud mt grow">${esc(n.name)}</h2><button type="button" class="linkb" data-a="goal" data-id="${esc(n.id)}">Open goal ›</button></div>
-    <div class="mk">${k("Starts", ddmm(n.start) || "—")}${work ? k("Expected end", ddmm(n.end) || "—", n.late ? "dn" : "") : ""}${k("Deadline", ddmm(n.deadline) || "—")}${work && n.slack != null ? k("Slack", n.late ? `${plural(-n.slack, "day")} late` : plural(Math.max(0, n.slack), "day"), n.late ? "dn" : n.slack <= 0 ? "gd" : "") : ""}${n.hours ? k("Hours", `${num1(n.used || 0)} / ${num1(n.hours)}`) : ""}</div>
+    <div class="mk">${k("Starts", ddmm(n.start) || "—")}${work ? k("Expected end", ddmm(n.end) || "—", n.late ? "dn" : "") : ""}${k("Deadline", ddmm(n.deadline) || "—")}${work && n.slack != null ? k("Slack", n.late ? `${plural(-n.slack, "day")} late` : plural(Math.max(0, n.slack), "day"), n.late ? "dn" : n.slack <= 0 ? "gd" : "") : ""}${n.count_of ? k("Steps", `${n.count_of.steps} / ${n.count_of.of}`) : ""}${n.hours ? k("Hours", `${num1(n.used || 0)} / ${num1(n.hours)}`) : ""}</div>
     <div class="plists">${list("Depends on", n.deps.filter((d) => M[d]).map((d) => row(d, `ends ${ddmm(M[d].end) || "—"}`)))}${list("Unlocks", n.next.map((d) => row(d, `starts ${ddmm(M[d].start) || "—"}`)))}</div></section>`;
 }
 

@@ -129,6 +129,7 @@ Il pulsante **Read my day** legge le tracce di un giorno e fa una sola richiesta
 - All'IA arrivano solo i siti di lavoro noti (`WORK_SITES` in `planner/evidence.py`) e ciò che contiene una parola di un obiettivo. `PRIVATE_WORDS` aggiunge parole da non inviare mai.
 - I dubbi diventano domande: una per attività, anche se torna in più giorni. La risposta è una regola per i giorni dopo.
 - I percorsi delle fonti si montano, in sola lettura, in `docker-compose.override.yml` (non versionato).
+- L'obiettivo collegato a Leetcode Tracker non conta le ore ma i passi, letti ogni minuto e senza IA: per ogni problema uno per ciascun intervallo di ripetizione raggiunto e uno quando è completato, con o senza aiuto. Un problema che torna indietro toglie i suoi passi e i suoi XP. Il task del giorno lo spunta solo il tracker, quando i passi aumentano.
 - Le spunte fatte a mano vincono; un todo riaperto a mano non viene rispuntato.
 
 ## Backup

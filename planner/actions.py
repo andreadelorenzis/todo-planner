@@ -48,6 +48,8 @@ def set_task_done(task_id: int, done: bool, hours: float | None = None) -> dict:
         g = goal(t.get("goal_id"))
         if done:
             h = hours if hours and hours > 0 else t.get("hours")
+            if g and GO.counted(g["id"]):       # its progress comes only from the tracker
+                h = None
             xp = P.work_xp(GO.progress(g), h or 0) if g else 0
             db.update("tasks", task_id, {"done_at": now_iso(), "xp": xp, "worked": h if g else None})
             log("task", f"+{xp} XP · {t['text']}")
@@ -68,7 +70,7 @@ def add_task(text: str, day: str | None = None, goal_id: str | None = None, hour
         g = goal(goal_id)
         if not g:
             raise ValueError(f"obiettivo {goal_id} non trovato")
-        hours = None if g.get("gtype") != "planned" else float(hours) if hours and float(hours) > 0 else 1.0
+        hours = None if g.get("gtype") != "planned" or GO.counted(goal_id) else float(hours) if hours and float(hours) > 0 else 1.0
     data = {"text": text[:300], "day": (parse_day(day) or config.today()).isoformat(), "goal_id": goal_id or None,
             "hours": hours if goal_id else None, "source": source, "created_at": now_iso()}
     return change.insert("tasks", data) if change else db.insert("tasks", data)
@@ -79,7 +81,7 @@ def link_task(task_id: int, goal_id: str, hours: float | None = None) -> None:
     t, g = db.get("tasks", task_id), goal(goal_id)
     if not t or t["done_at"]:
         raise ValueError("attività non trovata")
-    plan_ = bool(g) and g.get("gtype") == "planned"
+    plan_ = bool(g) and g.get("gtype") == "planned" and not GO.counted(goal_id)
     if not g or closed(g) or (plan_ and not (hours and hours > 0)):
         raise ValueError("servono un obiettivo aperto e le ore")
     db.update("tasks", task_id, {"goal_id": goal_id, "hours": float(hours) if plan_ else None})
@@ -298,7 +300,7 @@ def reopen(goal_id: str, hours: float | None = None, new_deadline: str | None = 
         raise ValueError("serve una nuova scadenza")
     data, ev = edit_fields(g, {"deadline": dl.isoformat()})
     t = g.get("gtype") or "planned"
-    if t == "planned":
+    if t == "planned" and not GO.counted(goal_id):
         if not hours or not hours > 0:
             raise ValueError("servono le ore ancora da fare")
         more, e2 = edit_fields(g, {"add_hours": hours})

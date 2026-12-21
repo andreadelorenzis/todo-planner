@@ -368,11 +368,12 @@ function rowXp(t) {
 const xpText = (n) => (n ? `${n > 0 ? "+" : "−"}${fmtN(Math.abs(n))} XP` : "");
 
 const hm = (min) => { const m = Math.round(min); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? " " + pad(m % 60) : ""}`; };
+const stepN = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${plural(Math.abs(n), "step")}`;
 // what was done, as the app understood it; a click shows from what
-const didLine = (v) => `<button type="button" class="did" data-a="did" data-id="${v.id}">${v.minutes ? `<b>${hm(v.minutes)}</b>` : ""}${v.what.length ? `<span>${v.what.map(esc).join(" · ")}</span>` : ""}</button>`;
+const didLine = (v) => `<button type="button" class="did" data-a="did" data-id="${v.id}">${v.minutes ? `<b>${hm(v.minutes)}</b>` : v.steps != null ? `<b>${stepN(v.steps)}</b>` : ""}${v.what.length ? `<span>${v.what.map(esc).join(" · ")}</span>` : ""}</button>`;
 
 function taskRow(t) {
-  if (t.kind === "did") return `<div class="task done auto"><span class="ck" aria-hidden="true">✓</span><span class="tx"><button type="button" class="t1 glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button>${didLine(t.did)}</span>${badge("Auto", "green")}</div>`;
+  if (t.kind === "did") return `<div class="task done auto"><span class="ck" aria-hidden="true">✓</span><span class="tx"><button type="button" class="t1 glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button>${didLine(t.did)}</span>${badge("Auto", "green")}${t.xp ? `<span class="xp hud ${t.xp < 0 ? "neg" : ""}">${xpText(t.xp)}</span>` : ""}</div>`;
   const K = t.kind, gid = esc(t.goal_id || ""), done = t.done, miss = K === "challenge" && !done && t.missed.length, x = rowXp(t);
   const box = (c, extra = "") => `<input type="checkbox" data-c="${c}" data-id="${t.id ?? gid}" ${extra} ${done ? "checked" : ""} aria-label="${esc(t.text)}">`;
   const hours = t.rate != null, typed = parseValue(S.ui.vals[t.goal_id] ?? "", t.fmt);
@@ -390,6 +391,9 @@ function taskRow(t) {
     chk = box("step", `data-i="${t.index}"`);
     meta = [t.goal ? esc(t.goal) : "", t.due ? `due ${ddmm(t.due)}` : ""].filter(Boolean).join(" · ");
     mid = t.late && !done ? badge("Late", "red") : "";
+  } else if (t.by_steps) {      // ticked only by the Leetcode tracker
+    chk = box("task", "disabled");
+    meta = [esc(t.step), done ? "" : plural(t.steps, "step")].filter(Boolean).join(" · ");
   } else if (hours) {
     meta = [K === "todo" ? esc(t.goal) : esc(t.step), done ? hm(60 * t.hours) : `${num1(t.left)} h left`].filter(Boolean).join(" · ");
     mid = done ? "" : `<label class="unit"><input id="wh-${t.id}" class="field l num" inputmode="decimal" autocomplete="off" data-i="worked" data-id="${t.id}" aria-label="Hours worked" placeholder="${num1(t.planned || 0)}" value="${esc(S.ui.worked[t.id] ?? "")}">h</label>`;
@@ -440,18 +444,19 @@ const loading = () => `<div class="page"><span class="muted"><span class="spin">
 
 // the open goals a todo can be linked to; only the planned ones take hours
 const openGoals = () => (S.goals ? S.goals.active.slice().sort((a, b) => a.name.localeCompare(b.name)) : []);
-const isPlanned = (id) => openGoals().some((g) => g.id === id && g.type === "planned");
+const isPlanned = (id) => openGoals().some((g) => g.id === id && g.type === "planned" && !g.count_of);
 const goalSelect = (id, cur, c, none) => `<select id="${id}" class="field l" data-c="${c}" data-k="goal" aria-label="Goal"><option value="">${none}</option>${openGoals().map((g) => `<option value="${esc(g.id)}" ${cur === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select>`;
 
 // ------------------------------------------------------------------ Week
 function weekRow(t) {
-  if (t.kind === "did") return `<div class="wtask done auto"><span class="r1"><span class="ck" aria-hidden="true">✓</span><button type="button" class="glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button></span>${didLine(t.did)}</div>`;
-  const K = t.kind, gid = esc(t.goal_id || ""), dis = t.off ? "disabled" : "";
+  if (t.kind === "did") return `<div class="wtask done auto"><span class="r1"><span class="ck" aria-hidden="true">✓</span><button type="button" class="glink" data-a="goal" data-id="${esc(t.goal_id)}">${esc(t.text)}</button></span>${didLine(t.did)}
+      ${t.xp ? `<span class="r2"><span></span><b class="hud">${xpText(t.xp)}</b></span>` : ""}</div>`;
+  const K = t.kind, gid = esc(t.goal_id || ""), dis = t.off || t.by_steps ? "disabled" : "";
   const box = K === "value" || (t.id == null && K === "plan") ? "" : `<input type="checkbox" data-c="${K === "challenge" ? "tickrow" : K === "step" ? "step" : "task"}" data-id="${t.id ?? gid}" ${K === "challenge" ? `data-p="${t.period}"` : K === "step" ? `data-i="${t.index}"` : ""} ${t.done ? "checked" : ""} ${dis} aria-label="${esc(t.text)}">`;
   const sub = K === "plan" ? t.step : K === "step" || K === "todo" ? t.goal : K === "value" ? "Check-in" : `${cap(t.unit)} ${t.done && t.off == null ? t.streak : t.streak + 1} / ${t.count}`;
   return `<div class="wtask ${t.done ? "done" : ""} ${t.off ? "off" : ""} ${t.did ? "auto" : ""}"><span class="r1">${box}${t.goal_id ? `<button type="button" class="glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span>${esc(t.text)}</span>`}</span>
       ${t.did ? didLine(t.did) : sub ? `<span class="ws">${esc(sub)}</span>` : ""}${t.auto ? badge("Auto", "green") : ""}
-      ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours && !t.did ? num1(t.hours) + " h" : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`;
+      ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours && !t.did ? num1(t.hours) + " h" : t.steps ? plural(t.steps, "step") : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`;
 }
 
 function weekView() {
@@ -587,7 +592,7 @@ function barMove(e) {
   drag.bar.classList.add("dragging");
   const from = hi(s, today), week = row.left ? Math.round(row.left / Math.max(1, (daysBetween(from, en) + 1) / 7)) : 0;
   drag.bar.title = "";
-  tipAt(`<b>${ddmm(s)} → ${ddmm(en)}</b>${row.left ? `<br>${week || "< 1"} h a week` : ""}`, e.clientX, e.clientY);
+  tipAt(`<b>${ddmm(s)} → ${ddmm(en)}</b>${row.left ? `<br>${week || "< 1"} ${row.unit || "h"} a week` : ""}`, e.clientX, e.clientY);
 }
 async function barUp(e) {
   if (!drag) return;
@@ -885,7 +890,7 @@ const A = {
     if (r.result.questions.length) openAsk(r.result.questions);
   }),
   ask: () => guard(async () => openAsk(await api("GET", "/api/auto/questions"))),
-  did: (el) => { const v = findDid(+el.dataset.id); if (v) { S.ui.modal = { kind: "did", v }; render(); } },
+  did: (el) => { const v = findDid(el.dataset.id); if (v) { S.ui.modal = { kind: "did", v }; render(); } },
   undo: () => { const fn = S.ui.undo; S.ui.toast = ""; S.ui.undo = null; if (fn) guard(async () => { await fn(); S.road = null; await refresh(); }); },
   menu: () => { S.ui.menu = !S.ui.menu; render(); },
   pg: () => { S.ui.pgOpen = !S.ui.pgOpen; render(); },

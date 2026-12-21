@@ -376,7 +376,13 @@ def milestones(weeks: list[str], pl: dict) -> list[dict]:
             t, gid = g.get("gtype"), g["id"]
             if t == "planned":
                 h = targets.get(gid) if w == this else upto.get((gid, w))
-                if h and w == this:
+                if h and (c := GO.counted(gid)):
+                    if w == this:
+                        put(g, w, *_week_steps(g, c, a, h), step=GO.next_step(g), target=h)
+                    else:
+                        n = min(c["of"], GO.in_steps(g, c, h))
+                        put(g, w, f"{n} of {c['of']} steps", c["steps"] >= n)
+                elif h and w == this:
                     got = GO.week_hours(gid, a)
                     put(g, w, f"{fmt_hm(got) if got else 0} / {h} h", got >= h - 0.05, step=GO.next_step(g), target=h)
                 elif h:
@@ -405,6 +411,12 @@ def milestones(weeks: list[str], pl: dict) -> list[dict]:
     return out
 
 
+def _week_steps(g: dict, c: dict, wk: date, hours: float) -> tuple[str, bool]:
+    """The milestone of a week counted in steps: its text, and whether it was reached."""
+    got, n = GO.steps_between(c, wk.isoformat(), (wk + timedelta(days=6)).isoformat()), GO.in_steps(g, c, hours)
+    return f"{got} / {n} steps", got >= n
+
+
 def keep_week() -> None:
     """The milestones of the running week are saved as they are now: next week the plan starts from its own Monday, and
     these could not be computed any more."""
@@ -429,6 +441,8 @@ def _past_week(w: str, kept: list[dict]) -> list[dict]:
         if m["check"] is not None:
             m["done"] = m["done"] or any(s["text"] == m["text"] and s.get("done_at") for s in GO.checks(g))
             m["check"] = None       # ticked on its own day or in the goal, not in a week that is over
+        elif g.get("gtype") == "planned" and m.get("target") and (c := GO.counted(g["id"])):
+            m["text"], m["done"] = _week_steps(g, c, a, m["target"])
         elif g.get("gtype") == "planned" and m.get("target"):
             got = GO.week_hours(g["id"], a)
             m.update(text=f"{fmt_hm(got) if got else 0} / {m['target']} h", done=got >= m["target"] - 0.05)
@@ -482,6 +496,8 @@ def notices(pl: dict | None = None) -> dict:
         base = {"goal_id": gid, "name": g["name"], "type": t, "deadline": g.get("deadline")}
         if t == "planned":
             base.update(used=GO.used_hours(gid), hours=g.get("hours") or 0, left=GO.left_hours(g), week_max=g.get("week_max"))
+            if c := GO.counted(gid):
+                base["count_of"] = {"steps": c["steps"], "of": c["of"]}
         if why:
             at = g.get("deadline") if why == "deadline" else g.get("hours")
             decisions.append(dict(base, kind=why, key=f"{gid}:{why}:{at}"))
@@ -527,12 +543,27 @@ def task_view(t: dict, by_id: dict, inputs: dict) -> dict:
     v = {"id": t["id"], "kind": "plan" if t["source"] in ("plan", "auto") else "todo", "text": t["text"], "day": t["day"],
          "goal_id": t.get("goal_id"), "goal": g["name"] if g else "", "hours": h, "planned": t.get("hours"),
          "done": bool(t.get("done_at")), "xp": 0, "source": t.get("source"), "stats": stat_label(g) if g else "",
-         "step": GO.next_step(g) if g and t["source"] == "plan" and not t.get("done_at") else ""}
-    if g and (g.get("gtype") or "planned") == "planned":
+         "on": (t.get("done_at") or "")[:10], "step": GO.next_step(g) if g and t["source"] == "plan" and not t.get("done_at") else ""}
+    if g and (c := GO.counted(g["id"])):
+        plan_ = v["kind"] == "plan"
+        v.update(hours=None, planned=None, by_steps=plan_, xp=int(t.get("xp") or 0) if v["done"] else 0)
+        if plan_ and not v["done"]:
+            v.update(_steps_ahead(g, c, t["day"], t.get("hours") or 0))
+    elif g and (g.get("gtype") or "planned") == "planned":
         inp = inputs.get(g["id"]) or GO.progress(g)
         v.update(left=round(max(0.0, (g.get("hours") or 0) - inp["used"]), 2), rate=P.hour_rate(inp),
                  xp=int(t.get("xp") or 0) if v["done"] else P.work_xp(inp, t.get("hours") or 0))
     return v
+
+
+def _steps_ahead(g: dict, c: dict, day: str, hours: float) -> dict:
+    """What a day of the Leetcode tracker asks: the steps, their XP, the problems to repeat or the next new one."""
+    from . import auto
+    n = GO.in_steps(g, c, hours)
+    today = config.today().isoformat()
+    due = [x["title"] for x in c["due"] if x["day"] == day or (x["day"] < day == today)]
+    new = (f"New: {c['next']}" if day == today else "New problems") if c["next"] and n > len(due) else ""
+    return {"steps": n, "xp": auto.step_xp(g, c, n), "step": " · ".join(x for x in ("Review: " + ", ".join(due) if due else "", new) if x)}
 
 
 def tasks_between(a: date, b: date) -> list[dict]:
@@ -670,6 +701,8 @@ def week_view(start: date) -> dict:
             g = by_id[t["goal_id"]]
             rows.append({"id": None, "kind": "plan", "text": g["name"], "goal": g["name"], "goal_id": g["id"], "day": t["day"],
                          "hours": t["hours"], "done": False, "xp": round(t["hours"] * P.hour_rate(inputs[g["id"]])), "step": ""})
+            if c := GO.counted(g["id"]):
+                rows[-1].update(_steps_ahead(g, c, t["day"], t["hours"]), hours=None)
     from . import auto
     lone, days = auto.add_to_rows(rows, start, end), []
     for i in range(7):
@@ -689,9 +722,6 @@ def pct(g: dict, inp: dict) -> float:
     if g.get("completed_at"):
         return 1.0
     t = inp["gtype"]
-    from . import auto
-    if c := auto.counted(g["id"]):      # results count more than hours
-        return c["done"] / c["total"]
     if t == "planned":
         return min(1.0, inp["used"] / inp["hours"]) if inp["hours"] else 0.0
     if t == "tracked":
@@ -727,14 +757,18 @@ def roadmap_view() -> dict:
             begun = kind == "work" and GO.used_hours(g["id"]) > 0 or kind == "habit" and bool(GO.challenge(g, config.today())["first"])
             item.update(move=free and not begun, stretch=free and kind != "habit", to=None if b > "9998" else b,
                         left=GO.left_hours(g) if kind == "work" else None)
+            if kind == "work" and (c := GO.counted(g["id"])):
+                item.update(left=c["of"] - c["steps"], unit="steps")
             rows.append(dict(item, start=max(item["start"], first), end=min(b, last), over=b > last))
         if i:
             nodes.append(dict(item, end=GO.iso(i["end"]), deadline=g.get("deadline"), slack=i["slack"], crit=i["crit"], late=i["late"],
                               deps=[d for d in g.get("deps") or [] if d in pl["info"]],
-                              hours=g.get("hours") if g.get("gtype") == "planned" else None, used=inp.get("used")))
+                              hours=g.get("hours") if g.get("gtype") == "planned" and not GO.counted(g["id"]) else None, used=inp.get("used"),
+                              count_of=GO.counted(g["id"]) and {"steps": GO.counted(g["id"])["steps"], "of": GO.counted(g["id"])["of"]}))
     rows.sort(key=lambda r: (r["start"], r["end"], r["priority"]))
     wk = {mo: weeks_of_month(mo) for mo in months}
-    hours = {w: {gid: round(h) for gid, h in row.items() if pl["info"][gid]["kind"] == "work" and round(h)}
+    steps = {r["id"] for r in rows if r.get("unit")}       # no hours for what is counted in steps
+    hours = {w: {gid: round(h) for gid, h in row.items() if pl["info"][gid]["kind"] == "work" and round(h) and gid not in steps}
              for w, row in pl["weeks"].items() if w <= last}
     all_weeks = sorted({w for ws in wk.values() for w in ws})
     return {"months": months, "weeks": wk, "rows": rows, "nodes": nodes, "milestones": milestones(all_weeks, pl),
@@ -773,10 +807,9 @@ def goal_row(g: dict, pl: dict) -> dict:
            "source": g.get("source"), "sync": g.get("sync"),
            "flag": "Overdue" if why == "deadline" else "Hours used up" if why else "At risk" if i.get("late") else ""}
     if t == "planned":
-        out.update(used=inp["used"], hours=inp["hours"], info=f"{fmt_hm(inp['used']) if inp['used'] else 0} / {fmt_h(inp['hours'])} h")
-        from . import auto
-        if c := auto.counted(g["id"]):
-            out.update(count_of=c, info=f"{c['done']} / {c['total']} problems · {out['info']}")
+        out.update(used=round(inp["used"], 2), hours=inp["hours"], info=f"{fmt_hm(inp['used']) if inp['used'] else 0} / {fmt_h(inp['hours'])} h")
+        if c := GO.counted(g["id"]):
+            out.update(count_of={k: c[k] for k in ("steps", "of", "done", "total")}, info=f"{c['steps']} / {c['of']} steps")
     elif t == "tracked":
         m = inp["metric"] or g.get("metric") or {}
         cur = inp["current"]
@@ -813,6 +846,13 @@ def fix_view(g: dict) -> dict:
 def _burn(g: dict, inp: dict) -> dict:
     """The burn-down of a planned goal: hours left day by day."""
     today = config.today()
+    if c := GO.counted(g["id"]):
+        left, real = c["of"], [[min([GO.began(g).isoformat(), *c["days"]]), c["of"]]]
+        for d, x in c["days"].items():
+            left -= x["n"]
+            real.append([d, left])
+        real.append([max(real[-1][0], (g.get("completed_at") or g.get("failed_at") or today.isoformat())[:10]), left])
+        return {"start": real[0][0], "total": c["of"], "top": c["of"], "real": real}
     end = min(today, parse_day(g.get("completed_at") or g.get("failed_at")) or today)
     done, jumps = {}, {}
     for t in db.q("SELECT done_at, COALESCE(worked,hours,0) h FROM tasks WHERE goal_id=? AND done_at IS NOT NULL", (g["id"],)):
@@ -857,7 +897,8 @@ def goal_view(goal_id: str) -> dict:
     out["auto"] = auto.of_goal(goal_id)
     if r["type"] == "planned":
         out["burn"] = _burn(g, GO.progress(g))
-        out["next"] = [{"day": t["day"], "text": t["text"], "hours": t["hours"]} for t in tasks_between(today, SP.sunday(today))
+        c = GO.counted(goal_id)
+        out["next"] = [{"day": t["day"], "text": t["text"], "hours": t["hours"], **(_steps_ahead(g, c, t["day"], t["hours"] or 0) if c else {})} for t in tasks_between(today, SP.sunday(today))
                        if t["goal_id"] == goal_id and not t["done_at"]][:5]
     elif r["type"] == "tracked":
         s = GO.tracked(g, today)
