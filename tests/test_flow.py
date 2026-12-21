@@ -714,3 +714,21 @@ def test_a_placed_end_that_passes_goes_on(isolated):
         at(isolated, 2030, 12, d)
         game.ensure_day()
         assert any(t["goal_id"] == "a" for t in rows("plan")) and game.plan()["info"]["a"]["end"] >= config.today()
+
+
+def test_the_milestones_of_a_past_week_stay(isolated):
+    at(isolated, 2030, 12, 16)
+    add("a", "planned", hours=60)
+    add("b", "planned", position=1, hours=60)
+    game.ensure_day()
+    game.keep_week()
+    was = {m["goal_id"]: m["target"] for m in game.week_view(config.today())["milestones"]}
+    assert was["a"] > 2
+    actions.set_task_done(actions.add_task("a", goal_id="a", hours=2), True)
+    at(isolated, 2030, 12, 25)
+    game.ensure_day()
+    actions.delete("b")
+    ms = game.week_view(date(2030, 12, 16))["milestones"]
+    assert [(m["goal_id"], m["text"], m["done"]) for m in ms] == [("a", f"2 h / {was['a']} h", False)]
+    assert [m["text"] for m in game.roadmap_view()["milestones"] if m["week"] == "2030-12-16"] == [ms[0]["text"]]
+    assert not game.week_view(date(2030, 12, 9))["milestones"]

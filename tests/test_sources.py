@@ -40,6 +40,7 @@ def test_weekly_km(isolated, health):
     sources.sync_all()
     sources.sync_all()
     assert GO.challenge(game.goal("run"), config.today())["streak"] == 1
+    game.keep_week()
     # the week after has too few km: missed only when Health Tracker has answered after its end
     at(isolated, 2030, 12, 23)
     health["off"] = True
@@ -50,6 +51,7 @@ def test_weekly_km(isolated, health):
     sources.sync_all()
     assert game.goal("run")["sync"]["error"] is None
     assert [d["kind"] for d in game.notices()["decisions"]] == ["missed"] and rows("challenge")[0]["missed"] == ["2030-12-16"]
+    assert [(m["text"], m["done"]) for m in game.week_view(datetime(2030, 12, 9).date())["milestones"]] == [("Week 1 of 8 · 20.1 / 20 km", True)]
     actions.restart("run")
     health["km"]["2030-12-16"] = 25
     sources.sync_all()

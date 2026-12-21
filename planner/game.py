@@ -361,20 +361,24 @@ def milestones(weeks: list[str], pl: dict) -> list[dict]:
     rows = {g["id"]: GO.tracked(g, today)["rows"] for g in gs if g.get("gtype") == "tracked"}
     ch = {g["id"]: GO.challenge(g, today) for g in gs if g.get("gtype") == "challenge"}
 
-    def put(g, w, text, done, n="", check=None, step=""):
-        out.append({"id": f"{g['id']}:{w}:{n}", "goal_id": g["id"], "goal": g["name"], "week": w, "month": w[:7],
+    def put(g, w, text, done, n="", check=None, step="", **more):
+        out.append({**more, "id": f"{g['id']}:{w}:{n}", "goal_id": g["id"], "goal": g["name"], "week": w, "month": w[:7],
                     "text": text, "done": bool(done), "check": check, "step": step})
 
+    kept = db.kv_get("week_log") or {}
     for w in weeks:
         a = date.fromisoformat(w)
         b = a + timedelta(days=6)
+        if w < this and w in kept:
+            out += _past_week(w, kept[w])
+            continue
         for g in gs:
             t, gid = g.get("gtype"), g["id"]
             if t == "planned":
                 h = targets.get(gid) if w == this else upto.get((gid, w))
                 if h and w == this:
                     got = GO.week_hours(gid, a)
-                    put(g, w, f"{fmt_hm(got) if got else 0} / {h} h", got >= h - 0.05, step=GO.next_step(g))
+                    put(g, w, f"{fmt_hm(got) if got else 0} / {h} h", got >= h - 0.05, step=GO.next_step(g), target=h)
                 elif h:
                     put(g, w, f"{max(1, round(min(h, g['hours'] or h)))} of {fmt_h(g['hours'] or h)} h", used[gid] >= h - 0.05)
             elif t == "tracked":
@@ -394,10 +398,49 @@ def milestones(weeks: list[str], pl: dict) -> list[dict]:
                         n, p, ends = n + 1, GO.step(p, c["unit"]), e
                     if n and (c["unit"] != "month" or (ends and ends >= a)):
                         km = source_text(g) if w == this else ""
-                        put(g, w, f"{c['unit'].capitalize()} {n} of {c['count']}" + (f" · {km}" if km else ""), c["streak"] >= n)
+                        put(g, w, f"{c['unit'].capitalize()} {n} of {c['count']}" + (f" · {km}" if km else ""), c["streak"] >= n, target=n)
             for k, s in enumerate(GO.checks(g)):
                 if s.get("date") and w <= s["date"] <= b.isoformat():
                     put(g, w, s["text"], s.get("done_at"), f"c{k}", k)
+    return out
+
+
+def keep_week() -> None:
+    """The milestones of the running week are saved as they are now: next week the plan starts from its own Monday, and
+    these could not be computed any more."""
+    if season() is None:
+        return
+    wk = monday(config.today()).isoformat()
+    log_ = db.kv_get("week_log") or {}
+    now = milestones([wk], plan())
+    if now != log_.get(wk):
+        db.kv_set("week_log", {**log_, wk: now})
+
+
+def _past_week(w: str, kept: list[dict]) -> list[dict]:
+    """The milestones of a week that is over: the targets it had, and what is known today about how it went."""
+    a, out = date.fromisoformat(w), []
+    b = a + timedelta(days=6)
+    for m in kept:
+        g = goal(m["goal_id"])
+        if not g or g.get("removed_at"):
+            continue
+        m, src = dict(m, goal=g["name"]), g.get("source") or {}
+        if m["check"] is not None:
+            m["done"] = m["done"] or any(s["text"] == m["text"] and s.get("done_at") for s in GO.checks(g))
+            m["check"] = None       # ticked on its own day or in the goal, not in a week that is over
+        elif g.get("gtype") == "planned" and m.get("target"):
+            got = GO.week_hours(g["id"], a)
+            m.update(text=f"{fmt_hm(got) if got else 0} / {m['target']} h", done=got >= m["target"] - 0.05)
+        elif g.get("gtype") == "challenge" and m.get("target"):
+            c = GO.challenge(g, config.today())
+            km = ((g.get("sync") or {}).get("past") or {}).get(w)
+            if src.get("what") == "run_km" and c["unit"] == "week" and km is not None:
+                m["text"] = m["text"].split(" · ")[0] + f" · {fmt_h(km)} / {fmt_h(src['min'])} km"
+                m["done"] = a in c["at"] or km >= src["min"]
+            else:
+                m["done"] = m["done"] or sum(1 for p in c["at"] if p <= b and p not in c["lost"]) >= m["target"]
+        out.append(m)
     return out
 
 

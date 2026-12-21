@@ -6,3 +6,4 @@ dist/
 .pytest_cache/
 .env
 /data/
+docker-compose.override.yml

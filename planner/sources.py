@@ -15,7 +15,7 @@ import urllib.request
 from datetime import timedelta
 
 from . import actions, config, db, goals as GO, progression as P, push
-from .game import goals, log, need, now_iso
+from .game import goals, keep_week, log, need, now_iso
 
 EVERY = 15      # minutes between two readings
 DISTANCES = (1000, 5000, 10000)
@@ -95,7 +95,8 @@ def _run_km(g: dict, data: dict) -> dict:
     for p in sorted(km):
         if begin <= p <= c["now"] and km[p] >= g["source"]["min"] and p not in c["at"] and p not in c["lost"]:
             _tick(g, p, c["unit"], "health")
-    return {"value": round(km.get(GO.period(today, c["unit"]), 0.0), 2), "seen": today.isoformat()}
+    return {"value": round(km.get(GO.period(today, c["unit"]), 0.0), 2), "seen": today.isoformat(),
+            "past": {**((g.get("sync") or {}).get("past") or {}), **{p.isoformat(): round(x, 2) for p, x in km.items() if begin <= p < c["now"]}}}
 
 
 def _spend(g: dict, data: dict) -> dict:
@@ -170,6 +171,8 @@ def sync_all() -> None:
 def tick() -> None:
     """Called every minute by the scheduler."""
     stamp = int(config.now().timestamp() // (60 * EVERY))
-    if available() and db.kv_get("job_sources") != stamp:
+    if db.kv_get("job_sources") != stamp:
         db.kv_set("job_sources", stamp)
-        sync_all()
+        if available():
+            sync_all()
+        keep_week()
