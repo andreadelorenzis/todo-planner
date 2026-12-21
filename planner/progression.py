@@ -7,8 +7,8 @@ A goal, as this module takes it (a dict):
   planned    hours (the estimate), used (hours worked), seg ({xp, hours} at the last change of the estimate);
              steps: the work is counted in steps, `used` is the part of the hours they are worth and can go down
   tracked    metric ({start, target}), current: the XP follow the value, also when it gets worse
-  challenge  streak, count
-  checklist  done, total
+  challenge  streak, count; parts, parts_done: its steps, each worth as much as the whole streak
+  checklist  done, total (done can be a fraction)
 """
 import math
 
@@ -23,6 +23,7 @@ ROMAN = ("I", "II", "III", "IV", "V")
 # category of the note -> default stat shares (Finances: no stat, level only)
 CATEGORY_SHARES = {
     "career": {"INT": 1}, "knowledge": {"INT": 1}, "palestra": {"FOR": 1}, "gym": {"FOR": 1},
+    "dieta": {"FOR": 1}, "diet": {"FOR": 1}, "salute": {"FOR": 1}, "health": {"FOR": 1},
     "corsa": {"AGI": 1}, "running": {"AGI": 1}, "looksmaxxing": {"CAR": 1}, "vita sociale": {"CAR": 1},
     "social": {"CAR": 1}, "experiences": {"SPI": 1}, "hobbies": {"SPI": 1}, "finances": {},
 }
@@ -100,6 +101,10 @@ def planned_xp(g: dict) -> float:
     return xp0 + hour_rate(g) * min(used - h0, max(0.0, float(g.get("hours") or 0) - h0))
 
 
+def challenge_fraction(g: dict) -> float:
+    return (min(1.0, (g.get("streak") or 0) / max(1, g.get("count") or 1)) + (g.get("parts_done") or 0)) / (1 + (g.get("parts") or 0))
+
+
 def goal_xp(g: dict) -> int:
     """XP earned by a goal, between 0 and X."""
     x = goal_value(g)
@@ -113,7 +118,7 @@ def goal_xp(g: dict) -> int:
         # the maximum only with the goal completed: a reached value stops one XP short until it is marked
         return int(min(math.floor(x * metric_fraction(m, g.get("current")) + 1e-6), x - 1))
     if t == "challenge":
-        return int(x * min(1.0, (g.get("streak") or 0) / max(1, g.get("count") or 1)) + 1e-6)
+        return int(x * challenge_fraction(g) + 1e-6)
     if t == "checklist":
         return int(x * (g.get("done") or 0) / max(1, g.get("total") or 1) + 1e-6)
     return int(planned_xp(g) + 1e-6)

@@ -1,5 +1,7 @@
 """What the user does to goals and tasks (directly, not through proposals). After a change of a goal the plan of the
 week is made again by the algorithm, without AI."""
+import re
+
 from . import config, db, goals as GO, progression as P
 from .game import goal, goals, log, need, now_iso, parse_day, plan, replan
 from .goals import closed, deadline
@@ -62,7 +64,7 @@ def set_task_done(task_id: int, done: bool, hours: float | None = None) -> dict:
 
 
 def add_task(text: str, day: str | None = None, goal_id: str | None = None, hours: float | None = None,
-             source: str = "adhoc", change: db.Change | None = None) -> int:
+             source: str = "adhoc", change: db.Change | None = None, time: str | None = None) -> int:
     text = (text or "").strip()
     if not text:
         raise ValueError("testo vuoto")
@@ -72,8 +74,36 @@ def add_task(text: str, day: str | None = None, goal_id: str | None = None, hour
             raise ValueError(f"obiettivo {goal_id} non trovato")
         hours = None if g.get("gtype") != "planned" or GO.counted(goal_id) else float(hours) if hours and float(hours) > 0 else 1.0
     data = {"text": text[:300], "day": (parse_day(day) or config.today()).isoformat(), "goal_id": goal_id or None,
-            "hours": hours if goal_id else None, "source": source, "created_at": now_iso()}
+            "hours": hours if goal_id else None, "source": source, "created_at": now_iso(),
+            "time": _time(time)}
     return change.insert("tasks", data) if change else db.insert("tasks", data)
+
+
+def _time(t: str | None) -> str | None:
+    if not t:
+        return None
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
+        raise ValueError("ora non valida")
+    return t
+
+
+def edit_task(task_id: int, p: dict) -> None:
+    """The text, the day and the time of a todo of the user."""
+    t = db.get("tasks", task_id)
+    if not t or t["source"] in ("plan", "auto"):
+        raise KeyError("attività non trovata")
+    data = {}
+    if "text" in p:
+        data["text"] = str(p["text"] or "").strip()[:300]
+        if not data["text"]:
+            raise ValueError("testo vuoto")
+    if "day" in p:
+        if not parse_day(p["day"]):
+            raise ValueError("data non valida")
+        data["day"] = parse_day(p["day"]).isoformat()
+    if "time" in p:
+        data["time"] = _time(p["time"])
+    db.update("tasks", task_id, data)
 
 
 def link_task(task_id: int, goal_id: str, hours: float | None = None) -> None:
@@ -133,15 +163,21 @@ def restart(goal_id: str) -> None:
     log("goal", f"started over · {g['name']}")
 
 
-def set_check(goal_id: str, i: int, done: bool) -> bool:
-    """Ticks a step; the last one of a checklist completes the goal. Returns whether it did."""
+def set_check(goal_id: str, i: int, done: bool, value: float | None = None) -> bool:
+    """Ticks a step; the last one of a checklist completes the goal, the first one when one is enough. value: where a
+    step with a target is, done over it. Returns whether the goal was completed."""
     g = need(goal_id)
     cs = GO.checks(g)
     if not 0 <= i < len(cs):
         raise ValueError("passo non trovato")
-    cs = [dict(s, done_at=now_iso() if done else None) if k == i else s for k, s in enumerate(cs)]
+    new = {}
+    if value is not None:
+        if not cs[i].get("target") or value < 0:
+            raise ValueError("valore non valido")
+        done, new = value > cs[i]["target"], {"value": value}
+    cs = [dict(s, **new, done_at=(s.get("done_at") or now_iso()) if done else None) if k == i else s for k, s in enumerate(cs)]
     db.update("goals", goal_id, {"checks": cs})
-    if g.get("gtype") == "checklist" and not closed(g) and all(s.get("done_at") for s in cs):
+    if g.get("gtype") == "checklist" and not closed(g) and (any if GO.is_any(g) else all)(s.get("done_at") for s in cs):
         _remember(g)
         set_completed(goal_id, True, remember=False)
         return True
@@ -252,10 +288,14 @@ def edit_fields(g: dict, p: dict) -> tuple[dict, list]:
         data["source"] = sources.clean(dict(g, **data), p["source"])
         if data["source"] != g.get("source"):
             data["sync"] = None
-    if t in ("checklist", "planned") and isinstance(p.get("steps"), list):
-        old = {s["text"]: s for s in GO.checks(g)}
+    if t in ("checklist", "planned", "challenge") and isinstance(p.get("steps"), list):
+        was, now = GO.checks(g), {str(x.get("text") or "").strip()[:200] for x in p["steps"]}
+        old = {s["text"]: s for s in was}
+        for k, x in enumerate(p["steps"]):      # the same place with another text: the step was renamed
+            if k < len(was) and len(was) == len(p["steps"]) and was[k]["text"] not in now:
+                old.setdefault(str(x.get("text") or "").strip()[:200], was[k])
         cs = [(str(x.get("text") or "").strip()[:200], GO.iso(parse_day(x.get("date")))) for x in p["steps"]]
-        data["checks"] = [{"text": x, "date": d, "done_at": (old.get(x) or {}).get("done_at")} for x, d in cs if x]
+        data["checks"] = [{**(old.get(x) or {"done_at": None}), "text": x, "date": d} for x, d in cs if x]
         if not data["checks"] and t == "checklist":
             raise ValueError("serve almeno un passo")
     return data, ev
@@ -314,7 +354,9 @@ def reopen(goal_id: str, hours: float | None = None, new_deadline: str | None = 
         db.q("DELETE FROM ticks WHERE goal_id=? AND period>=?", (goal_id, cut))
     elif t == "checklist":
         cs = GO.checks(g)
-        if cs and all(s.get("done_at") for s in cs):
+        if GO.is_any(g):
+            data["checks"] = [dict(s, done_at=None) for s in cs]
+        elif cs and all(s.get("done_at") for s in cs):
             data["checks"] = cs[:-1] + [dict(cs[-1], done_at=None)]
     db.update("goals", goal_id, dict(data, completed_at=None, failed_at=None, history=_hist(g, ("reopened", None, None), *ev)))
     log("goal", "reopened · " + g["name"])

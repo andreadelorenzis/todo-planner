@@ -4,6 +4,7 @@
   GET  /api/status | /api/today?date= | /api/week?start= | /api/roadmap | /api/goals | /api/goals/{id} | /api/notices
   POST /api/notices/{read|asked}                    the alerts are read; a decision was shown
   POST /api/tasks {text, day?, goal_id?, hours?}    an own todo
+  PATCH /api/tasks/{id} {text?, day?, time?}        an own todo or event
   POST /api/tasks/{id}/done {done, hours?}          hours = the ones really worked
   POST /api/tasks/{id}/{suggest|link}               "Elabora": the AI proposes goal and hours; the user confirms
   DELETE /api/tasks/{id}                            an open todo
@@ -114,6 +115,11 @@ def get_notices():
     return game.notices()
 
 
+@app.get("/api/calendar", dependencies=auth)
+def get_calendar():
+    return game.calendar_view()
+
+
 class KeyIn(BaseModel):
     key: str = ""
 
@@ -157,11 +163,24 @@ class TaskIn(BaseModel):
     day: str | None = None
     goal_id: str | None = None
     hours: float | None = None
+    time: str | None = None         # HH:MM: an event
 
 
 @app.post("/api/tasks", dependencies=auth)
 def add_task(body: TaskIn):
-    return {"id": _do(lambda: actions.add_task(body.text, body.day, body.goal_id, body.hours))}
+    return {"id": _do(lambda: actions.add_task(body.text, body.day, body.goal_id, body.hours, time=body.time))}
+
+
+class TaskEdit(BaseModel):
+    text: str | None = None
+    day: str | None = None
+    time: str | None = None
+
+
+@app.patch("/api/tasks/{task_id}", dependencies=auth)
+def task_edit(task_id: int, body: TaskEdit):
+    _do(lambda: actions.edit_task(task_id, body.model_dump(exclude_unset=True)))
+    return {"ok": True}
 
 
 class DoneIn(BaseModel):
@@ -294,6 +313,7 @@ class TickIn(BaseModel):
 class CheckIn(BaseModel):
     index: int
     done: bool = True
+    value: float | None = None      # where a step with a target is
 
 
 class DepIn(BaseModel):
@@ -346,7 +366,7 @@ def goal_tick(goal_id: str, body: TickIn):
 
 @app.post("/api/goals/{goal_id}/check", dependencies=auth)
 def goal_check(goal_id: str, body: CheckIn):
-    return _changed(lambda: actions.set_check(goal_id, body.index, body.done))
+    return _changed(lambda: actions.set_check(goal_id, body.index, body.done, body.value))
 
 
 @app.post("/api/goals/{goal_id}/deps", dependencies=auth)

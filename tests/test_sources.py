@@ -214,3 +214,60 @@ def test_one_bank_export_for_the_whole_year(isolated, monkeypatch, under, comple
     assert bool(g["completed_at"]) == completed
     if not completed:
         assert [d["kind"] for d in game.notices()["decisions"]] == ["deadline"]       # now the year is known
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """What each tool of the other apps answers."""
+    box = {}
+    monkeypatch.setattr(sources, "ask", lambda app, tool, args: box[tool])
+    monkeypatch.setattr(sources, "available", lambda: True)
+    return box
+
+
+def test_workouts_nights_and_diet(isolated, answers):
+    add("gym", "challenge", chal={"unit": "week", "count": 2, "hours": 0, "lost": [], "total": True}, not_before="2030-12-16")
+    add("bed", "challenge", chal={"unit": "day", "count": 45, "hours": 0, "lost": [], "total": True})
+    add("diet", "challenge", chal={"unit": "week", "count": 8, "hours": 0, "lost": [], "total": True})
+    answers["query_sql"] = {"rows": [["2030-12-10 10:00:00.1"], ["2030-12-11 10:00:00"], ["2030-12-12 10:00:00"]]}
+    answers["sleep_summary"] = {"nights": [{"date": "2030-12-13", "bedtime": "23:00"}, {"date": "2030-12-14", "bedtime": "00:31"}]}
+    answers["diet_score"] = {"weeks": [{"week_start": "2030-12-02", "total": 99}, {"week_start": "2030-12-09", "total": 90}]}
+    actions.edit("gym", {"source": {"what": "gym", "min": 3}})
+    actions.edit("bed", {"source": {"what": "bed", "before": "00:30"}})
+    actions.edit("diet", {"source": {"what": "diet", "min": 85}})
+    n = lambda gid: GO.challenge(game.goal(gid), config.today())["streak"]  # noqa: E731
+    # before their start, too late, and a week still running
+    assert (n("gym"), n("bed"), n("diet")) == (0, 0, 0) and game.source_text(game.goal("diet")) == "90 / 85"
+    assert game.plan()["info"]["gym"]["end"].isoformat() == "2030-12-29"
+    at(isolated, 2030, 12, 17)
+    answers["query_sql"]["rows"] += [["2030-12-15 23:30:00"], ["2030-12-16 10:00:00"], ["2030-12-17 08:00:00"]]     # 00:30 of Monday in Rome
+    answers["sleep_summary"]["nights"] += [{"date": "2030-12-15", "bedtime": "00:30"}, {"date": "2030-12-16", "bedtime": "23:50"},
+                                           {"date": "2030-12-17", "bedtime": None}]
+    sources.sync_all()
+    sources.sync_all()
+    assert (n("gym"), n("bed"), n("diet")) == (1, 2, 1) and not rows("challenge") and not game.notices()["decisions"]
+    for bad in ({"what": "bed", "before": "25:00"}, {"what": "gym", "min": 3}):
+        with pytest.raises(ValueError):
+            actions.edit("bed", {"source": bad})
+
+
+def test_lifts_and_weight(isolated, answers):
+    add("squat", "tracked", metric={"start": 120, "target": 140, "unit": "kg", "fmt": "n"}, cadence="month")
+    add("weight", "tracked", metric={"start": 74, "target": 76.5, "unit": "kg", "fmt": "n"}, cadence="week")
+    answers["query_sql"] = {"rows": [[126.04]]}
+    answers["weight_history"] = {"entries": [{"day": "2030-11-14", "avg": 74.0}]}
+    with pytest.raises(ValueError):
+        actions.edit("squat", {"source": {"what": "lift", "exercise": "x' OR 1"}})
+    actions.edit("squat", {"source": {"what": "lift", "exercise": "Barbell_Full_Squat"}})
+    actions.edit("weight", {"source": {"what": "weight"}})
+    assert [m["value"] for m in GO.measures("squat")] == [126.0] and not GO.measures("weight")
+    at(isolated, 2030, 12, 16)      # nobody else can step on the scale: Today asks for it
+    sources.sync_all()
+    assert [t["goal_id"] for t in rows("value")] == ["weight"]
+    answers["weight_history"]["entries"].append({"day": "2030-12-16", "avg": 74.64})
+    sources.sync_all()
+    sources.sync_all()
+    assert [m["value"] for m in GO.measures("weight")] == [74.6] and all(t["done"] for t in rows("value"))
+    answers["query_sql"]["rows"] = [[140.0]]
+    sources.sync_all()
+    assert game.goal("squat")["completed_at"]

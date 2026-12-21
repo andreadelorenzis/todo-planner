@@ -36,6 +36,11 @@ def began(g: dict) -> date:
     return day(g.get("began")) or config.today()
 
 
+def first_day(g: dict) -> date:
+    """The first day that counts: a goal with a start to come counts nothing before it."""
+    return max(began(g), day(g.get("not_before")) or began(g))
+
+
 # ---------------------------------------------------------------- planned
 
 def counted(gid: str) -> dict | None:
@@ -195,13 +200,15 @@ def challenge(g: dict, today: date) -> dict:
     start = first or max(due if unit != "month" else now, period(day(g.get("not_before")) or today, unit))
     end = last_day(step(start, unit, count - 1), unit)
     if total:
-        p = due if due not in at and due >= period(began(g), unit) else step(due, unit)
+        p = max(due if due not in at else step(due, unit), period(first_day(g), unit))
         if seen:        # the months the other app has not given yet can all still count
-            p = period(began(g), unit)
+            p = period(first_day(g), unit)
             while p in at or last_day(p, unit) < seen:
                 p = step(p, unit)
         left = count - len(ticks)
         end = last_day(step(p, unit, left - 1), unit) if left > 0 else last_day(ticks[-1], unit)
+    if len(ticks) >= count:     # what comes after the last period needed is not missed
+        missed = [p for p in missed if p < ticks[count - 1]]
     return {"total": total, "unit": unit, "count": count, "streak": min(count, len(ticks)), "first": first, "missed": missed, "due": due,
             "now": now, "at": at, "lost": lost, "runs": runs, "best": max([r["n"] for r in runs], default=0), "end": end,
             "reached": len(ticks) >= count}
@@ -211,6 +218,23 @@ def challenge(g: dict, today: date) -> dict:
 
 def checks(g: dict) -> list[dict]:
     return g.get("checks") or []
+
+
+def is_any(g: dict) -> bool:
+    """A checklist done with one of its steps."""
+    return g.get("gtype") == "checklist" and bool((g.get("chal") or {}).get("any"))
+
+
+def step_fraction(s: dict) -> float:
+    """How far a step is: the ones with a target move with their value and are done over it."""
+    if s.get("done_at"):
+        return 1.0
+    return max(0.0, min(1.0, (s.get("value") or 0) / (s["target"] + 1))) if s.get("target") else 0.0
+
+
+def ready(g: dict, c: dict) -> bool:
+    """A challenge is over with its periods and its steps."""
+    return c["reached"] and all(s.get("done_at") for s in checks(g))
 
 
 def next_step(g: dict) -> str:
@@ -228,9 +252,11 @@ def progress(g: dict) -> dict:
         return dict(base, metric=m, current=cur)
     if t == "challenge":
         c = challenge(g, config.today())
-        return dict(base, streak=c["streak"], count=c["count"])
+        return dict(base, streak=c["streak"], count=c["count"], parts=len(checks(g)), parts_done=sum(1 for s in checks(g) if s.get("done_at")))
     if t == "checklist":
         cs = checks(g)
+        if is_any(g):
+            return dict(base, done=max(map(step_fraction, cs), default=0.0), total=1)
         return dict(base, done=sum(1 for c in cs if c.get("done_at")), total=len(cs))
     if c := counted(g["id"]):
         return dict(base, hours=g.get("hours") or 0, used=(g.get("hours") or 0) * c["steps"] / c["of"], steps=c["of"])

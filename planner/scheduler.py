@@ -8,6 +8,7 @@ the same day.
 """
 import threading
 import traceback
+from datetime import timedelta
 
 from . import backup, config, db, game, push, sources
 
@@ -40,11 +41,14 @@ def morning(today) -> None:
     tasks = [t for t in game.today_view(today)["tasks"] if not t["done"]]
     n = game.notices()
     lines = [f"{d['name']}: {WHY[d['kind']]}" for d in n["decisions"] + n["alerts"] if d["kind"] in WHY]
-    if not tasks and not lines:
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    ahead = [f"{'Tomorrow' if e['day'] == tomorrow else 'Today'}{' ' + e['time'] if e['time'] else ''}: {e['text']}" for e in game.calendar_view()
+             if not e["done"] and e["kind"] != "checkin" and (e["day"] == tomorrow or (e["day"] == today.isoformat() and e["time"]))]
+    if not tasks and not lines and not ahead:
         return
     xp = sum(max(0, t.get("xp") or 0) for t in tasks)
     head = f"{len(tasks)} quest{'s' if len(tasks) != 1 else ''} today · +{xp} XP available"
-    push.notify("Quest info", "\n".join([head] + lines[:4] + [t["text"] for t in tasks[:5]]), url="/", tag="morning")
+    push.notify("Quest info", "\n".join([head] + ahead[:4] + lines[:4] + [t["text"] for t in tasks[:5]]), url="/", tag="morning")
 
 
 def start() -> threading.Event:

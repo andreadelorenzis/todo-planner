@@ -95,19 +95,35 @@ della chat; quelli di scrittura creano proposte:
 claude mcp add --transport http planner http://localhost:8095/mcp --header "Authorization: Bearer <token>"
 ```
 
-## Obiettivi collegati a Health Tracker ed Expense Tracker
+## Obiettivi collegati a Health Tracker, LibreMeal ed Expense Tracker
 
 In Edit, **Source** collega un obiettivo a un'altra app (via MCP, sola lettura, senza IA; `MCP_HEALTH_URL`,
-`MCP_HEALTH_TOKEN`, `MCP_EXPENSES_URL` e `MCP_EXPENSES_TOKEN` in `.env`), letta ogni 15 minuti:
+`MCP_HEALTH_TOKEN`, e lo stesso con `MCP_LIBREMEAL_` e `MCP_EXPENSES_` in `.env`), letta ogni 15 minuti:
 
 - Challenge a settimane o mesi: i km di corsa; il periodo si spunta da solo quando arriva ai km scelti.
 - Tracked con un tempo: il miglior tempo su 1, 5 o 10 km.
+- Challenge a settimane: gli allenamenti in palestra, o il punteggio dieta di LibreMeal (si valuta a settimana finita).
+- Challenge a giorni: addormentarsi entro un'ora; conta il giorno del risveglio, anche con una notte inserita a mano.
+- Tracked in kg: il peso (media di 7 giorni). Today lo chiede ogni settimana se manca la pesata.
+- Tracked su un esercizio: il massimale stimato (Epley, serie fino a 12 ripetizioni) o il massimo di ripetizioni in una serie.
 - Challenge a mesi: le spese del mese (affitto compreso, senza trasferimenti e investimenti). Il mese si spunta se resta
   nel limite, appena i movimenti importati arrivano al giorno 4 del mese dopo; i mesi arretrati si valutano tutti
   insieme, anche con un solo import a fine anno.
 
 Quando raggiunge il traguardo l'obiettivo si completa da solo. Un obiettivo collegato non compare in Today, se non per decidere dopo un periodo saltato. Le sfide non collegate
 chiedono la spunta ogni giorno, la domenica (settimane) o nei primi 7 giorni del mese dopo (mesi).
+
+## Calendar
+
+Scadenze, passi con data, inizi, check-in e i propri todo o eventi, con ora facoltativa. Il piano giornaliero non c'è. La
+notifica del mattino elenca gli eventi di domani e quelli di oggi con un'ora. Gli obiettivi con un solo passo stanno nel
+calendario e non nel Gantt.
+
+## Passi
+
+- Una challenge può avere anche dei passi: ognuno vale quanto l'intera serie, e finisce quando ci sono tutti.
+- Una checklist con `chal: {"any": true}` è completa con un solo passo. I passi con un traguardo (`target`) avanzano con il
+  loro valore e contano quando lo superano; gli XP seguono il più vicino.
 
 ## Aggiungere un obiettivo
 

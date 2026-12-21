@@ -13,7 +13,7 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const num1 = (v) => String(Math.round(v * 10) / 10);
 const daysBetween = (a, b) => Math.round((pday(b) - pday(a)) / 864e5);
 const gurl = (id, rest = "") => `/api/goals/${encodeURIComponent(id)}${rest}`;
-const APPN = { health: "Health Tracker", expenses: "Expense Tracker" };
+const APPN = { health: "Health Tracker", expenses: "Expense Tracker", libremeal: "LibreMeal" };
 const PAUSE = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9FB3D9" stroke-width="3" stroke-linecap="round" style="flex:none"><path d="M8 6v12M16 6v12"/></svg>';
 const BELL = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 20a2 2 0 0 0 3.4 0"/></svg>';
 
@@ -168,8 +168,8 @@ function goalPage() {
       : kpi("Streak", `${C.streak} / ${C.count}`, "gd") + kpi("Best", C.best) + kpi("Attempts", C.runs.length)) + exp + dl + xp;
     chart = daysChart(g);
   } else {
-    ks = end + pc + kpi("Steps", `${g.checks.filter((c) => c.done).length} / ${g.checks.length}`) + dl + xp;
-    chart = section("Steps", "", stepRows(g, closed));
+    ks = end + pc + (g.any ? "" : kpi("Steps", `${g.checks.filter((c) => c.done).length} / ${g.checks.length}`)) + dl + xp;
+    chart = section(g.any ? "One of these" : "Steps", "", stepRows(g, closed));
   }
   const order = goalOrder(), i = order.indexOf(g.id), nav = (d) => (order.length > 1 && i >= 0 ? order[(i + d + order.length) % order.length] : "");
   return `<div class="page"><div class="crumb"><button type="button" class="linkb plain" data-a="goalback">‹ Season goals</button><div class="grow"></div>
@@ -242,10 +242,10 @@ function daysChart(g) {
     const off = p > C.due || closed, o = on.has(p), m = miss.has(p);
     return `<button type="button" class="cell hud ${o ? "on" : m ? "miss" : ""} ${p === C.due ? "now" : ""}" data-a="tick" data-p="${p}" data-on="${o ? 1 : ""}" aria-pressed="${o}" aria-label="${perLabel(p, u)}${o ? ", done" : m ? ", missed" : ""}" ${off ? "disabled" : ""}>${big}<span>${m && sub ? "missed" : sub}</span></button>`;
   };
-  if (u === "day" && S.ui.gview === 1) {
+  if (u === "day" && (C.total || S.ui.gview === 1)) {
     const mo = S.ui.gmonth || C.due.slice(0, 7), y = +mo.slice(0, 4), k = +mo.slice(5, 7), n = new Date(y, k, 0).getDate(), lead = (new Date(y, k - 1, 1).getDay() + 6) % 7;
     const days = Array.from({ length: n }, (_, i) => cell(`${mo}-${pad(i + 1)}`, i + 1, miss.has(`${mo}-${pad(i + 1)}`) ? "missed" : "")).join("");
-    return section("Days", segs(["Streak", "Calendar"]), `<div class="calnav"><button type="button" class="btn l" data-a="gmonth" data-d="-1" aria-label="Previous month">‹</button><b class="hud">${MF[k - 1]} ${y}</b><button type="button" class="btn l" data-a="gmonth" data-d="1" aria-label="Next month" ${mo >= C.due.slice(0, 7) ? "disabled" : ""}>›</button></div>
+    return section("Days", C.total ? "" : segs(["Streak", "Calendar"]), `<div class="calnav"><button type="button" class="btn l" data-a="gmonth" data-d="-1" aria-label="Previous month">‹</button><b class="hud">${MF[k - 1]} ${y}</b><button type="button" class="btn l" data-a="gmonth" data-d="1" aria-label="Next month" ${mo >= C.due.slice(0, 7) ? "disabled" : ""}>›</button></div>
       <div class="cal">${DN.map((d) => `<span>${d}</span>`).join("")}${"<span></span>".repeat(lead)}${days}</div>`);
   }
   if (C.total) {      // any period up to the deadline can count
@@ -260,7 +260,7 @@ function daysChart(g) {
   return section(u === "day" ? "Days" : u === "week" ? "Weeks" : "Months", u === "day" ? segs(["Streak", "Calendar"]) : "", `<div class="cells">${cells}</div>`);
 }
 
-const stepRows = (g, closed) => `<div class="steps">${g.checks.map((c) => `<label class="stp ${c.done ? "done" : ""}"><input type="checkbox" data-c="step" data-id="${esc(g.id)}" data-i="${c.i}" ${c.done ? "checked" : ""} ${closed ? "disabled" : ""}><span class="grow">${esc(c.text)}</span><span class="muted2">${ddmm(c.date)}</span></label>`).join("")}</div>`;
+const stepRows = (g, closed) => `<div class="steps">${g.checks.map((c) => c.target ? `<div class="stp ${c.done ? "done" : ""}"><span class="grow">${esc(c.text)}</span><label class="unit"><input id="sv-${c.i}" class="field l num" inputmode="decimal" autocomplete="off" data-c="stepval" data-id="${esc(g.id)}" data-i="${c.i}" aria-label="${esc(c.text)}" value="${c.value ?? 0}" ${closed ? "disabled" : ""}>/ ${fmtN(c.target)} ${esc(c.unit || "")}</label></div>` : `<label class="stp ${c.done ? "done" : ""}"><input type="checkbox" data-c="step" data-id="${esc(g.id)}" data-i="${c.i}" ${c.done ? "checked" : ""} ${closed ? "disabled" : ""}><span class="grow">${esc(c.text)}</span><span class="muted2">${ddmm(c.date)}</span></label>`).join("")}</div>`;
 
 const HIST = {
   completed: () => "Completed", failed: () => "Marked as failed", reopened: () => "Reopened", restart: () => "Started over",
@@ -397,7 +397,7 @@ function previewSoon() {
 function openEdit(g) {
   const m = g.metric || {};
   S.ui.modal = { kind: "edit", g, v: { name: g.name, priority: g.priority, deadline: g.deadline || "", hours: g.hours ?? "", week_max: g.week_max ?? "", not_before: g.not_before || "", end_by: g.end_by || "", start: showValue(m.start, m.fmt), target: showValue(m.target, m.fmt),
-    src: !g.source ? "" : g.source.what === "best" ? `best-${g.source.distance}` : g.source.what, km: g.source && g.source.min ? num1(g.source.min) : "", eur: g.source && g.source.max ? num1(g.source.max) : "", total: g.total ? "1" : "", cadence: g.cadence, count: g.count ?? "", steps: (g.checks || []).map((c) => ({ text: c.text, date: c.date || "" })) } };
+    src: !g.source ? "" : g.source.what === "best" ? `best-${g.source.distance}` : g.source.what, km: g.source && g.source.min ? num1(g.source.min) : "", eur: g.source && g.source.max ? num1(g.source.max) : "", n: g.source && g.source.min ? num1(g.source.min) : "", before: (g.source && g.source.before) || "00:30", total: g.total ? "1" : "", cadence: g.cadence, count: g.count ?? "", steps: (g.checks || []).map((c) => ({ text: c.text, date: c.date || "" })) } };
   render();
 }
 function stepsBody(g, v, out) {
@@ -417,18 +417,20 @@ function editBody(md) {
   } else if (g.type === "tracked") {
     for (const k of ["start", "target"]) { const x = parseValue(v[k], fmt); if (Number.isFinite(x) && x !== (g.metric || {})[k]) out[k] = x; }
     if (v.cadence !== g.cadence) out.cadence = v.cadence;
-  } else if (g.type === "challenge") { if (n(v.count) > 0 && n(v.count) !== g.count) out.count = Math.round(n(v.count)); if (!!v.total !== !!g.total) out.total = !!v.total; }
+  } else if (g.type === "challenge") { if (n(v.count) > 0 && n(v.count) !== g.count) out.count = Math.round(n(v.count)); if (!!v.total !== !!g.total) out.total = !!v.total; stepsBody(g, v, out); }
   else stepsBody(g, v, out);
   if (g.type === "tracked" || g.type === "challenge") {
-    const was = g.source || null, src = !v.src ? null : v.src === "run_km" ? { what: "run_km", min: n(v.km) } : v.src === "spend" ? { what: "spend", max: n(v.eur) } : { what: "best", distance: +v.src.slice(5) };
-    const key = (s) => (s ? [s.what, s.min || 0, s.max || 0, s.distance || 0].join() : "");
-    if (key(src) !== key(was)) { if (src && ((src.what === "run_km" && !(src.min > 0)) || (src.what === "spend" && !(src.max > 0)))) return {}; out.source = src; }
+    const was = g.source || null, src = !v.src ? null : v.src === "run_km" ? { what: "run_km", min: n(v.km) } : v.src === "spend" ? { what: "spend", max: n(v.eur) } : v.src === "gym" || v.src === "diet" ? { what: v.src, min: n(v.n) }
+      : v.src === "bed" ? { what: "bed", before: v.before } : v.src === "weight" ? { what: "weight" } : v.src === "lift" || v.src === "reps" ? was : { what: "best", distance: +v.src.slice(5) };
+    const key = (s) => (s ? [s.what, s.min || 0, s.max || 0, s.distance || 0, s.before || "", s.exercise || ""].join() : "");
+    if (key(src) !== key(was)) { if (src && ((["run_km", "gym", "diet"].includes(src.what) && !(src.min > 0)) || (src.what === "bed" && !src.before) || (src.what === "spend" && !(src.max > 0)))) return {}; out.source = src; }
   }
   return out;
 }
 // what another app can give to this goal
-const sourcesOf = (g) => (g.type === "challenge" && g.unit !== "day" ? [["run_km", "Health Tracker: km run"], ...(g.unit === "month" ? [["spend", "Expense Tracker: expenses"]] : [])]
-  : g.type === "tracked" && (g.metric || {}).fmt === "time" ? [1, 5, 10].map((k) => [`best-${k * 1000}`, `Health Tracker: best ${k} km`]) : []);
+const sourcesOf = (g) => (g.type === "challenge" && g.unit === "day" ? [["bed", "Health Tracker: asleep by"]] : g.type === "challenge" ? [["run_km", "Health Tracker: km run"], ...(g.unit === "week" ? [["gym", "Health Tracker: workouts"], ["diet", "LibreMeal: diet score"]] : []), ...(g.unit === "month" ? [["spend", "Expense Tracker: expenses"]] : [])]
+  : g.type === "tracked" && (g.metric || {}).fmt === "time" ? [1, 5, 10].map((k) => [`best-${k * 1000}`, `Health Tracker: best ${k} km`])
+  : g.type === "tracked" ? [...((g.metric || {}).unit === "kg" ? [["weight", "LibreMeal: weight"]] : []), ...(g.source && g.source.exercise ? [[g.source.what, "Health Tracker: " + g.source.exercise.replace(/_/g, " ")]] : [])] : []);
 function editModal(md) {
   const { g, v, pv } = md;
   const f = (k, l, w, extra = 'inputmode="decimal" autocomplete="off"') => `<label class="lab" style="${w}">${l}<input id="md-${k}" class="field l" style="width:100%" data-i="md" data-k="${k}" value="${esc(v[k])}" ${extra}></label>`;
@@ -439,13 +441,20 @@ function editModal(md) {
   else if (g.type === "tracked") body = f("start", "Start", "width:120px") + f("target", "Target", "width:120px") + sel("cadence", "Check-in", [["month", "Every month"], ["week", "Every week"]]);
   else if (g.type === "challenge") body = f("count", cap(UNIT[g.unit]), "width:100px") + sel("total", "Count", [["", "In a row"], ["1", "In total"]]);
   const srcs = sourcesOf(g);
-  if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : "");
-  const steps = g.type !== "checklist" && g.type !== "planned" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Step" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove step">×</button></div>`).join("")}
+  if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : v.src === "gym" ? f("n", "Workouts a week", "width:140px") : v.src === "diet" ? f("n", "Score", "width:100px") : v.src === "bed" ? f("before", "Asleep by", "width:130px", 'type="time"') : "");
+  const steps = g.type === "tracked" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Step" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove step">×</button></div>`).join("")}
     <div><button type="button" class="btn l" data-a="mdstepadd">Add step</button></div></div>`;
   const fx = pv && g.type !== "tracked" && g.type !== "checklist" ? fxRows([["Expected end", pv.expected ? ddmm(pv.expected) : "—", pv.late]].concat(g.type === "planned" && !g.count_of ? [["XP per hour", fmtN(pv.rate)]] : [])) : "";
   return mhead(typeBadge(g.type), "Edit goal") + `<div class="row">${f("name", "Name", "flex:1 1 280px", 'autocomplete="off" maxlength="80"')}${sel("priority", "Priority", [["P1", "P1"], ["P2", "P2"], ["P3", "P3"]])}</div>
     <div class="row">${f("deadline", "Deadline", "width:170px", `type="date" min="${tomorrow()}"`)}${body}</div>${steps}<div data-live>${fx}</div>${merr(md)}
     <div class="right"><button type="button" class="btn l" data-a="mclose">Cancel</button><button type="button" class="btn l primary hud" data-live data-a="mdsave" ${Object.keys(editBody(md)).length ? "" : "disabled"}>Save</button></div>`;
+}
+
+// ---- an event of the calendar
+function eventModal(md) {
+  const f = (k, l, w, extra) => `<label class="lab" style="${w}">${l}<input id="md-${k}" class="field l" style="width:100%" data-i="md" data-k="${k}" value="${esc(md[k])}" ${extra}></label>`;
+  return `<h2 class="hud mt">${md.id ? "Edit event" : "Add event"}</h2><div class="row">${f("text", "Event", "flex:1 1 100%", 'autocomplete="off" maxlength="300" data-autofocus')}${f("day", "Date", "width:170px", 'type="date"')}${f("time", "Time", "width:130px", 'type="time"')}</div>${merr(md)}
+    <div class="right">${md.id && !md.done ? `<button type="button" class="btn l danger" data-a="evdel">Delete</button>` : ""}<button type="button" class="btn l" data-a="mclose">Cancel</button><button type="button" class="btn l primary hud" data-live data-a="evok" ${md.text.trim() && md.day ? "" : "disabled"}>Save</button></div>`;
 }
 
 // ---- a new goal
@@ -490,7 +499,7 @@ function patchModal() {
   now.forEach((el, i) => el.replaceWith(next[i]));
 }
 
-const GMODALS = { dec: decModal, edit: editModal, reopen: reopenModal, add: addModal, elab: elabModal, why: whyModal, ask: askModal, did: didModal };
+const GMODALS = { event: eventModal, dec: decModal, edit: editModal, reopen: reopenModal, add: addModal, elab: elabModal, why: whyModal, ask: askModal, did: didModal };
 
 // ------------------------------------------------------------------ notifications
 function decWhy(d) {

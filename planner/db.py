@@ -61,7 +61,9 @@ COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
     ("fixed_text", "TEXT"),     # the corrected text, when it differs from the note
     ("fix", "TEXT"),            # {"miss", "sugs", "n", "text", "unit", "start", "target"}: the form of "To fix"
     ("chal", "TEXT"),           # {"unit": day|week|month, "count", "hours", "lost": [periods], "total": not in a row}
-    ("checks", "TEXT"),         # [{"text", "date", "done_at"}]: steps of a checklist, dated steps of the others
+    # [{"text", "date", "done_at"}]: steps of a checklist, dated steps of the others. A checklist with chal {"any": true}
+    # is done with one step only; there a step can have {"target", "value", "unit"}: done over the target
+    ("checks", "TEXT"),
     ("history", "TEXT"),        # [{"at", "t", "from", "to"}]
     ("deps", "TEXT"), ("began", "TEXT"), ("not_before", "TEXT"), ("cadence", "TEXT"),
     # deleted in the app (removed_at is set too): the same line of the note does not bring it back
@@ -70,7 +72,7 @@ COLUMNS = [("goals", "plan", "TEXT")] + [("goals", c, t) for c, t in (
     ("pulled", "TEXT"),        # the day the user started it before the plan did
     ("end_by", "TEXT"),        # planned: the end the user chose on the roadmap; the hours are spread up to that day
     ("added_at", "TEXT"))] + [     # added in the app: it is not in the note, so an import leaves it alone
-    ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL")]
+    ("tasks", "hours", "REAL"), ("tasks", "worked", "REAL"), ("tasks", "time", "TEXT")]        # time: HH:MM of an event
 
 JSON_COLS = {"steps", "shares", "metric", "payload", "rows", "undo", "content", "summary", "plan", "seg", "fix",
              "chal", "checks", "history", "deps", "source", "sync", "what", "items", "options"}

@@ -732,3 +732,48 @@ def test_the_milestones_of_a_past_week_stay(isolated):
     assert [(m["goal_id"], m["text"], m["done"]) for m in ms] == [("a", f"2 h / {was['a']} h", False)]
     assert [m["text"] for m in game.roadmap_view()["milestones"] if m["week"] == "2030-12-16"] == [ms[0]["text"]]
     assert not game.week_view(date(2030, 12, 9))["milestones"]
+
+
+def test_one_of_the_steps_is_enough():
+    add("biz", "checklist", chal={"any": True}, checks=[{"text": "Stars", "date": None, "done_at": None, "target": 100, "value": 0},
+                                                         {"text": "Followers", "date": None, "done_at": None, "target": 1000, "value": 0}])
+    x = game.P.goal_value(game.goal("biz"))
+    actions.set_check("biz", 0, True, 50)
+    actions.set_check("biz", 1, True, 100)
+    r = game.goal_row(game.goal("biz"), game.plan())
+    assert r["xp"] == int(x * 50 / 101) and r["info"] == "Stars · 50 / 100" and not r["done"]
+    actions.edit("biz", {"steps": [{"text": "GitHub stars", "date": None}, {"text": "Followers", "date": "2031-01-01"}]})     # renamed: the numbers stay
+    assert [(s["text"], s["value"], s["target"]) for s in GO.checks(game.goal("biz"))] == [("GitHub stars", 50, 100), ("Followers", 100, 1000)]
+    actions.set_check("biz", 0, True, 100)      # more than 100, not 100
+    assert not game.goal("biz")["completed_at"]
+    actions.set_check("biz", 0, True, 101)
+    assert game.goal("biz")["completed_at"] and game.P.goal_xp(GO.progress(game.goal("biz"))) == x
+
+
+def test_a_challenge_with_steps():
+    add("skin", "challenge", chal={"unit": "day", "count": 2, "hours": 0, "lost": []}, began="2030-12-10",
+        checks=[{"text": "visit", "date": "2031-03-31", "done_at": None}])
+    x = game.P.goal_value(game.goal("skin"))
+    for d in ("2030-12-11", "2030-12-12"):
+        actions.set_tick("skin", d, True)
+    assert game.P.goal_xp(GO.progress(game.goal("skin"))) == x // 2
+    assert not game.notices()["decisions"] and not rows("challenge")        # the days are there, the visit is not
+    actions.set_check("skin", 0, True)
+    assert [d["kind"] for d in game.notices()["decisions"]] == ["reached"] and game.P.goal_xp(GO.progress(game.goal("skin"))) == x
+
+
+def test_calendar(isolated):
+    add("teeth", "checklist", checks=[{"text": "visit", "date": "2031-01-31", "done_at": None}, {"text": "cleaning", "date": "2031-12-10", "done_at": None}])
+    add("blood", "checklist", deadline="2031-03-31", checks=[{"text": "Blood test", "date": None, "done_at": None}])
+    add("late", "challenge", chal={"unit": "week", "count": 2, "hours": 0, "lost": []}, not_before="2031-02-03")
+    tid = actions.add_task("Dentist", "2031-01-31", time="09:30")
+    ev = lambda: [(e["day"][2:], e["kind"], e["text"], e["time"]) for e in game.calendar_view()]  # noqa: E731
+    assert ev() == [("31-01-31", "step", "visit", None), ("31-01-31", "todo", "Dentist", "09:30"), ("31-02-03", "start", "late", None),
+                    ("31-03-31", "step", "Blood test", None), ("31-06-30", "deadline", "late", None), ("31-06-30", "deadline", "teeth", None),
+                    ("31-12-10", "step", "cleaning", None)]
+    actions.edit_task(tid, {"day": "2031-02-01", "time": None})
+    assert ("31-02-01", "todo", "Dentist", None) in ev()
+    for bad in ({"time": "9:30"}, {"day": "x"}, {"text": " "}):
+        with pytest.raises(ValueError):
+            actions.edit_task(tid, bad)
+    assert {r["id"] for r in game.roadmap_view()["rows"]} == {"teeth", "late"}      # one appointment is not a bar

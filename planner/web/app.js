@@ -9,7 +9,7 @@ const ICON = {
   CAR: "M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z",
   SPI: "M12 2c.8 3.6 5.5 5.6 5.5 11a5.5 5.5 0 0 1-11 0c0-2.6 1.4-4.3 2.6-6 .2 2.4 1.6 3.4 2.9 3.4 0-2.8-.9-5.4 0-8.4z",
 };
-const NAV = [["today", "Today"], ["week", "Week"], ["road", "Roadmap"], ["goals", "Goals"], ["status", "Status"]];
+const NAV = [["today", "Today"], ["week", "Week"], ["cal", "Calendar"], ["road", "Roadmap"], ["goals", "Goals"], ["status", "Status"]];
 const MS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MF = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -36,14 +36,14 @@ const dIcon = (id, size) => `<svg width="${size}" height="${size}" viewBox="0 0 
 const ls = window.localStorage;
 const S = {
   screen: ls.getItem("sys-screen") || "today",
-  status: null, today: null, week: null, weekStart: null, road: null, goals: null, gd: null, goalId: ls.getItem("sys-goal") || "", note: null, props: [], chat: [], diff: null,
+  status: null, cal: [], today: null, week: null, weekStart: null, road: null, goals: null, gd: null, goalId: ls.getItem("sys-goal") || "", note: null, props: [], chat: [], diff: null,
   ui: {
     menu: false, pgOpen: window.innerWidth > 900, layout: ls.getItem("sys-layout") || "side", milesOpen: true,
     months: null, mAnchor: null, gsel: [], gAnchor: null, view: "week", rview: ls.getItem("sys-rview") || "gantt", pert: { v: null, sel: "", cut: null },
     gtab: "active", gkind: "all", gfate: "all", fix: {}, fixBusy: "", gview: 0, gmonth: "", doneOpen: true, worked: {}, vals: {}, fresh: null,
     asst: false, atab: "chat", sending: false, imp: null, impKind: "new", impOk: false, impBusy: "", impErr: "",
     modal: null, demo: false, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", undo: null, loginErr: "",
-    draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: true, diffBusy: false, tip: null,
+    cday: "", cmonth: "", mmonth: "", draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: true, diffBusy: false, tip: null,
   },
 };
 
@@ -97,6 +97,7 @@ async function loadStatus() { S.status = await api("GET", "/api/status"); }
 
 async function loadScreen() {
   const s = S.screen;
+  S.cal = await api("GET", "/api/calendar");
   if (s === "goal") {
     const id = S.goalId;
     if (!id) return go("goals");
@@ -350,7 +351,7 @@ function header() {
 function screen() {
   if (!S.status.season && S.screen !== "set") return `<div class="page narrow"><h1 class="title hud glow">Quest info</h1>
     <section class="win set"><span class="st hud">No goals yet</span><div><button class="btn primary hud" data-a="go" data-k="set">Import the goals note</button></div></section></div>`;
-  return ({ today: todayView, week: weekView, road: roadView, goals: goalsView, goal: goalPage, notif: notifView, status: statusView, set: settingsView }[S.screen] || todayView)();
+  return ({ today: todayView, week: weekView, cal: calView, road: roadView, goals: goalsView, goal: goalPage, notif: notifView, status: statusView, set: settingsView }[S.screen] || todayView)();
 }
 
 // ------------------------------------------------------------------ Today
@@ -398,7 +399,7 @@ function taskRow(t) {
     meta = [K === "todo" ? esc(t.goal) : esc(t.step), done ? hm(60 * t.hours) : `${num1(t.left)} h left`].filter(Boolean).join(" · ");
     mid = done ? "" : `<label class="unit"><input id="wh-${t.id}" class="field l num" inputmode="decimal" autocomplete="off" data-i="worked" data-id="${t.id}" aria-label="Hours worked" placeholder="${num1(t.planned || 0)}" value="${esc(S.ui.worked[t.id] ?? "")}">h</label>`;
   } else {
-    meta = `${t.goal ? esc(t.goal) : "Todo"}${t.late && !done ? ` · ${dLabel(t.day)}` : ""}`;
+    meta = `${t.time ? `<b>${t.time}</b> · ` : ""}${t.goal ? esc(t.goal) : "Todo"}${t.late && !done ? ` · ${dLabel(t.day)}` : ""}`;
     mid = done || t.goal_id ? "" : `<button type="button" class="btn l primary hud" data-a="elab" data-id="${t.id}">Elabora</button>`;
   }
   const name = t.goal_id ? `<button type="button" class="t1 glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span class="t1">${esc(t.text)}</span>`;
@@ -453,7 +454,7 @@ function weekRow(t) {
       ${t.xp ? `<span class="r2"><span></span><b class="hud">${xpText(t.xp)}</b></span>` : ""}</div>`;
   const K = t.kind, gid = esc(t.goal_id || ""), dis = t.off || t.by_steps ? "disabled" : "";
   const box = K === "value" || (t.id == null && K === "plan") ? "" : `<input type="checkbox" data-c="${K === "challenge" ? "tickrow" : K === "step" ? "step" : "task"}" data-id="${t.id ?? gid}" ${K === "challenge" ? `data-p="${t.period}"` : K === "step" ? `data-i="${t.index}"` : ""} ${t.done ? "checked" : ""} ${dis} aria-label="${esc(t.text)}">`;
-  const sub = K === "plan" ? t.step : K === "step" || K === "todo" ? t.goal : K === "value" ? "Check-in" : `${cap(t.unit)} ${t.done && t.off == null ? t.streak : t.streak + 1} / ${t.count}`;
+  const sub = K === "plan" ? t.step : K === "todo" ? [t.time, t.goal].filter(Boolean).join(" · ") : K === "step" ? t.goal : K === "value" ? "Check-in" : `${cap(t.unit)} ${t.done && t.off == null ? t.streak : t.streak + 1} / ${t.count}`;
   return `<div class="wtask ${t.done ? "done" : ""} ${t.off ? "off" : ""} ${t.did ? "auto" : ""}"><span class="r1">${box}${t.goal_id ? `<button type="button" class="glink" data-a="goal" data-id="${gid}">${esc(t.text)}</button>` : `<span>${esc(t.text)}</span>`}</span>
       ${t.did ? didLine(t.did) : sub ? `<span class="ws">${esc(sub)}</span>` : ""}${t.auto ? badge("Auto", "green") : ""}
       ${t.hours || t.xp > 0 ? `<span class="r2"><span>${t.hours && !t.did ? num1(t.hours) + " h" : t.steps ? plural(t.steps, "step") : ""}</span><b class="hud">${t.xp > 0 ? "+" + fmtN(t.xp) + " XP" : ""}</b></span>` : ""}</div>`;
@@ -480,6 +481,48 @@ function weekView() {
       <div class="wnav"><button class="btn small" data-a="wk" data-d="-7" aria-label="Previous week">‹</button><button class="btn small hud" data-a="wk" data-d="0">This week</button><button class="btn small" data-a="wk" data-d="7" aria-label="Next week">›</button></div></div>
     <div class="wkwrap"><div class="weekgrid ${S.ui.milesOpen ? "" : "closed"}">${days}${miles}</div></div>
   </div>`;
+}
+
+// ------------------------------------------------------------------ Calendar
+const CKIND = { deadline: ["Deadline", "gold"], step: ["Step", "ice"], start: ["Starts", "n"], todo: ["Event", "green"], checkin: ["Check-in", "n"] };
+const moveMonth = (m, d) => iso(new Date(+m.slice(0, 4), +m.slice(5, 7) - 1 + d, 1)).slice(0, 7);
+const monthName = (m) => `${MF[+m.slice(5, 7) - 1]} ${m.slice(0, 4)}`;
+// the days of the weeks a month touches
+function monthDays(m) {
+  const a = mondayOf(pday(m + "-01")), last = new Date(+m.slice(0, 4), +m.slice(5, 7), 0), out = [];
+  for (let d = a; d <= last || out.length % 7; d = addDays(d, 1)) out.push(iso(d));
+  return out;
+}
+const eventsOf = (day) => S.cal.filter((e) => e.day === day);
+
+function calView() {
+  const today = todayStr(), sel = S.ui.cday || today, m = S.ui.cmonth || sel.slice(0, 7), d = pday(sel), mine = eventsOf(sel);
+  const cells = monthDays(m).map((day) => {
+    const es = eventsOf(day), n = es.length > 3 ? 2 : 3;
+    return `<button type="button" class="cd ${day.slice(0, 7) !== m ? "out" : ""} ${day === today ? "today" : ""} ${day === sel ? "sel" : ""}" data-a="cday" data-day="${day}" aria-pressed="${day === sel}" aria-label="${dLabel(day)} ${MF[+day.slice(5, 7) - 1]}, ${plural(es.length, "event")}"><b class="hud">${+day.slice(8)}</b>
+      ${es.slice(0, n).map((e) => `<span class="ce ${e.kind} ${e.done ? "done" : ""}" title="${esc(e.text)}">${e.time ? `<i>${e.time}</i> ` : ""}${esc(e.text)}</span>`).join("")}${es.length > n ? `<span class="cmore">+${es.length - n}</span>` : ""}</button>`;
+  }).join("");
+  const row = (e) => {
+    const box = e.kind === "todo" ? `<input type="checkbox" data-c="task" data-id="${e.id}" ${e.done ? "checked" : ""} aria-label="${esc(e.text)}">` : e.kind === "step" ? `<input type="checkbox" data-c="step" data-id="${esc(e.goal_id)}" data-i="${e.index}" ${e.done ? "checked" : ""} aria-label="${esc(e.text)}">` : `<i class="cdot ${e.kind}"></i>`;
+    const open = e.kind === "todo" ? `data-a="evedit" data-id="${e.id}"` : `data-a="goal" data-id="${esc(e.goal_id)}"`, sub = [e.time, e.goal !== e.text ? esc(e.goal) : ""].filter(Boolean).join(" · ");
+    return `<div class="task ${e.done ? "done" : ""}">${box}<span class="tx"><button type="button" class="t1 glink" ${open}>${esc(e.text)}</button>${sub ? `<span class="t2">${sub}</span>` : ""}</span>${badge(...CKIND[e.kind])}</div>`;
+  };
+  return `<div class="page">
+    <div class="ghead"><h1 class="title hud grow">${monthName(m)}</h1>
+      <div class="wnav"><button type="button" class="btn small" data-a="cmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="btn small hud" data-a="cmonth" data-d="0">Today</button><button type="button" class="btn small" data-a="cmonth" data-d="1" aria-label="Next month">›</button></div></div>
+    <section class="win calw"><div class="cdn">${DN.map((x) => `<span class="hud">${x}</span>`).join("")}</div><div class="cgrid">${cells}</div></section>
+    <section class="win tasks" id="cday"><div class="cdh"><h2 class="hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</h2><button type="button" class="btn l primary hud" data-a="evadd">Add event</button></div>
+      ${mine.length ? mine.map(row).join("") : `<div class="empty">—</div>`}</section></div>`;
+}
+
+// the month in the status panel: the days with something, and what comes next
+function miniCal() {
+  const today = todayStr(), m = S.ui.mmonth || today.slice(0, 7), has = {}, real = S.cal.filter((e) => e.kind !== "checkin" && !e.done);
+  real.forEach((e) => { if (!has[e.day] || e.kind === "deadline") has[e.day] = e.kind; });
+  const next = real.filter((e) => e.day >= today).slice(0, 4);
+  return `<div class="mcal"><div class="mch"><button type="button" class="hud mct" data-a="go" data-k="cal">${monthName(m)}</button><button type="button" class="pgx" data-a="mmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="pgx" data-a="mmonth" data-d="1" aria-label="Next month">›</button></div>
+    <div class="mcg">${DN.map((x) => `<span>${x[0]}</span>`).join("")}${monthDays(m).map((d) => `<button type="button" class="${d.slice(0, 7) !== m ? "out" : ""} ${d === today ? "today" : ""} ${has[d] || ""}" data-a="cday" data-day="${d}" aria-label="${dLabel(d)} ${MF[+d.slice(5, 7) - 1]}${has[d] ? ", with events" : ""}">${+d.slice(8)}</button>`).join("")}</div>
+    ${next.map((e) => `<button type="button" class="mcn" data-a="cday" data-day="${e.day}"><span class="hud ${e.kind}">${ddmm(e.day)}</span><span>${e.time ? e.time + " " : ""}${esc(e.text)}</span></button>`).join("")}</div>`;
 }
 
 // ------------------------------------------------------------------ Roadmap
@@ -747,6 +790,7 @@ function panel() {
       <span class="v hud"><span id="stat-${s.id}" class="${fl(s.id)}">${s.v}</span><small> /${s.cap}</small></span></div>`).join("")}</div>
     ${gold ? `<button type="button" class="goldbtn" data-a="gold" title="Edit net worth"><span class="a hud">Gold</span><span class="b hud">${gold.value == null ? "—" : "€" + fmtN(gold.value)}</span></button>` : ""}
     <button type="button" class="btn hud" data-a="go" data-k="status" style="height:34px;color:var(--ice)">Full status →</button>
+    ${miniCal()}
   </aside>`;
 }
 
@@ -876,6 +920,13 @@ const A = {
     await go("notif");
     await api("POST", "/api/notices/read"); await loadStatus(); render();
   }),
+  cday: (el) => { const d = el.dataset.day; S.ui.cday = d; S.ui.cmonth = d.slice(0, 7); if (S.screen !== "cal") { if (window.innerWidth <= 900) S.ui.pgOpen = false; return go("cal"); } render(); },
+  cmonth: (el) => { const d = +el.dataset.d; if (!d) { S.ui.cday = todayStr(); S.ui.cmonth = ""; } else S.ui.cmonth = moveMonth(S.ui.cmonth || (S.ui.cday || todayStr()).slice(0, 7), d); render(); },
+  mmonth: (el) => { S.ui.mmonth = moveMonth(S.ui.mmonth || todayStr().slice(0, 7), +el.dataset.d); render(); },
+  evadd: () => { S.ui.modal = { kind: "event", id: null, text: "", day: S.ui.cday || todayStr(), time: "", err: "" }; render(); },
+  evedit: (el) => { const e = S.cal.find((x) => x.kind === "todo" && x.id === +el.dataset.id); if (e) { S.ui.modal = { kind: "event", id: e.id, text: e.text, day: e.day, time: e.time || "", done: e.done, err: "" }; render(); } },
+  evok: (el) => { const md = S.ui.modal, body = { text: md.text.trim(), day: md.day, time: md.time || null }; S.ui.cday = md.day; S.ui.cmonth = md.day.slice(0, 7); closeThen(el, () => (md.id ? api("PATCH", `/api/tasks/${md.id}`, body) : api("POST", "/api/tasks", body)), `${body.text} · ${ddmm(md.day)}`); },
+  evdel: (el) => { const md = S.ui.modal; closeThen(el, () => api("DELETE", `/api/tasks/${md.id}`), `${md.text} deleted`); },
   fold: () => { S.ui.doneOpen = !S.ui.doneOpen; render(); },
   readday: (el) => guard(async () => {
     const day = el.dataset.day, before = S.status;
@@ -1013,6 +1064,9 @@ document.addEventListener("change", (e) => {
   } else if (c === "step") {
     const send = (on) => api("POST", gurl(id, "/check"), { index: +el.dataset.i, done: on });
     change(el, () => send(done), done ? "Completed" : "", done && (() => send(false)));
+  } else if (c === "stepval") {
+    const v = parseValue(el.value, "n");
+    if (Number.isFinite(v)) change(el, () => api("POST", gurl(id, "/check"), { index: +el.dataset.i, value: v }), "Saved");
   } else if (c === "value") {
     const t = rowOf(id), v = parseValue(S.ui.vals[id] ?? "", t.fmt), drop = () => api("DELETE", gurl(id, "/measure"));
     delete S.ui.vals[id];
