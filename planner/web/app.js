@@ -43,7 +43,7 @@ const S = {
     gtab: "active", gkind: "all", gfate: "all", fix: {}, fixBusy: "", gview: 0, gmonth: "", doneOpen: true, worked: {}, vals: {}, fresh: null,
     asst: false, atab: "chat", sending: false, imp: null, impKind: "new", impOk: false, impBusy: "", impErr: "",
     modal: null, demo: false, lvQueue: [], disp: null, hold: null, flash: {}, glow: false, toast: "", undo: null, loginErr: "",
-    cday: "", cmonth: "", mmonth: "", draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: true, diffBusy: false, tip: null,
+    cday: "", cmonth: "", mmonth: "", mday: "", draft: "", qa: "", mval: "", diffOpen: false, diffPick: null, diffSkip: true, diffBusy: false, tip: null,
   },
 };
 
@@ -484,7 +484,7 @@ function weekView() {
 }
 
 // ------------------------------------------------------------------ Calendar
-const CKIND = { deadline: ["Deadline", "gold"], step: ["Step", "ice"], start: ["Starts", "n"], todo: ["Event", "green"], checkin: ["Check-in", "n"] };
+const CKIND = { deadline: ["Deadline", "gold"], step: ["Milestone", "ice"], start: ["Starts", "n"], todo: ["Event", "green"], checkin: ["Check-in", "n"] };
 const moveMonth = (m, d) => iso(new Date(+m.slice(0, 4), +m.slice(5, 7) - 1 + d, 1)).slice(0, 7);
 const monthName = (m) => `${MF[+m.slice(5, 7) - 1]} ${m.slice(0, 4)}`;
 // the days of the weeks a month touches
@@ -495,34 +495,36 @@ function monthDays(m) {
 }
 const eventsOf = (day) => S.cal.filter((e) => e.day === day);
 
+// an event: in a cell of the month (chip) or in the list of a day (row)
+const evOpen = (e) => (e.kind === "todo" ? `data-a="evedit" data-id="${e.id}"` : `data-a="goal" data-id="${esc(e.goal_id)}"`);
+function evRow(e) {
+  const box = e.kind === "todo" ? `<input type="checkbox" data-c="task" data-id="${e.id}" ${e.done ? "checked" : ""} aria-label="${esc(e.text)}">` : e.kind === "step" ? `<input type="checkbox" data-c="step" data-id="${esc(e.goal_id)}" data-i="${e.index}" ${e.done ? "checked" : ""} aria-label="${esc(e.text)}">` : `<i class="cdot ${e.kind}"></i>`;
+  const sub = [e.time, CKIND[e.kind][0], e.goal !== e.text ? esc(e.goal) : ""].filter(Boolean).join(" · ");
+  return `<div class="cev ${e.done ? "done" : ""}">${box}<span class="tx"><button type="button" class="t1 glink" ${evOpen(e)}>${esc(e.text)}</button><span class="t2">${sub}</span></span></div>`;
+}
+
 function calView() {
   const today = todayStr(), sel = S.ui.cday || today, m = S.ui.cmonth || sel.slice(0, 7), d = pday(sel), mine = eventsOf(sel);
   const cells = monthDays(m).map((day) => {
-    const es = eventsOf(day), n = es.length > 3 ? 2 : 3;
-    return `<button type="button" class="cd ${day.slice(0, 7) !== m ? "out" : ""} ${day === today ? "today" : ""} ${day === sel ? "sel" : ""}" data-a="cday" data-day="${day}" aria-pressed="${day === sel}" aria-label="${dLabel(day)} ${MF[+day.slice(5, 7) - 1]}, ${plural(es.length, "event")}"><b class="hud">${+day.slice(8)}</b>
-      ${es.slice(0, n).map((e) => `<span class="ce ${e.kind} ${e.done ? "done" : ""}" title="${esc(e.text)}">${e.time ? `<i>${e.time}</i> ` : ""}${esc(e.text)}</span>`).join("")}${es.length > n ? `<span class="cmore">+${es.length - n}</span>` : ""}</button>`;
+    const es = eventsOf(day), n = es.length > 4 ? 3 : 4;
+    return `<div class="cd ${day.slice(0, 7) !== m ? "out" : ""} ${day === today ? "today" : ""} ${day === sel ? "sel" : ""}" data-a="cday" data-day="${day}">
+      <button type="button" class="cdn1 hud" data-a="cday" data-day="${day}" aria-pressed="${day === sel}" aria-label="${dLabel(day)} ${MF[+day.slice(5, 7) - 1]}, ${plural(es.length, "event")}">${+day.slice(8) === 1 ? MS[+day.slice(5, 7) - 1] + " " : ""}${+day.slice(8)}</button>
+      ${es.slice(0, n).map((e) => `<button type="button" class="ce ${e.kind} ${e.done ? "done" : ""} ${e.time ? "timed" : ""}" ${evOpen(e)} title="${esc(e.text)}">${e.time ? `<i>${e.time}</i> ` : ""}${esc(e.text)}</button>`).join("")}${es.length > n ? `<span class="cmore">+${es.length - n}</span>` : ""}</div>`;
   }).join("");
-  const row = (e) => {
-    const box = e.kind === "todo" ? `<input type="checkbox" data-c="task" data-id="${e.id}" ${e.done ? "checked" : ""} aria-label="${esc(e.text)}">` : e.kind === "step" ? `<input type="checkbox" data-c="step" data-id="${esc(e.goal_id)}" data-i="${e.index}" ${e.done ? "checked" : ""} aria-label="${esc(e.text)}">` : `<i class="cdot ${e.kind}"></i>`;
-    const open = e.kind === "todo" ? `data-a="evedit" data-id="${e.id}"` : `data-a="goal" data-id="${esc(e.goal_id)}"`, sub = [e.time, e.goal !== e.text ? esc(e.goal) : ""].filter(Boolean).join(" · ");
-    return `<div class="task ${e.done ? "done" : ""}">${box}<span class="tx"><button type="button" class="t1 glink" ${open}>${esc(e.text)}</button>${sub ? `<span class="t2">${sub}</span>` : ""}</span>${badge(...CKIND[e.kind])}</div>`;
-  };
-  return `<div class="page">
-    <div class="ghead"><h1 class="title hud grow">${monthName(m)}</h1>
-      <div class="wnav"><button type="button" class="btn small" data-a="cmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="btn small hud" data-a="cmonth" data-d="0">Today</button><button type="button" class="btn small" data-a="cmonth" data-d="1" aria-label="Next month">›</button></div></div>
-    <section class="win calw"><div class="cdn">${DN.map((x) => `<span class="hud">${x}</span>`).join("")}</div><div class="cgrid">${cells}</div></section>
-    <section class="win tasks" id="cday"><div class="cdh"><h2 class="hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</h2><button type="button" class="btn l primary hud" data-a="evadd">Add event</button></div>
-      ${mine.length ? mine.map(row).join("") : `<div class="empty">—</div>`}</section></div>`;
+  return `<div class="page calpage">
+    <div class="gcbar"><button type="button" class="btn small hud" data-a="cmonth" data-d="0">Today</button><button type="button" class="pgx" data-a="cmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="pgx" data-a="cmonth" data-d="1" aria-label="Next month">›</button>
+      <h1 class="title hud grow">${monthName(m)}</h1><button type="button" class="btn l primary hud" data-a="evadd">+ Event</button></div>
+    <div class="gcrow"><section class="win calw"><div class="cdn">${DN.map((x) => `<span class="hud">${x}</span>`).join("")}</div><div class="cgrid">${cells}</div></section>
+      <section class="win cday" id="cday"><h2 class="hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</h2>${mine.length ? mine.map(evRow).join("") : `<div class="empty">—</div>`}</section></div></div>`;
 }
 
-// the month in the status panel: the days with something, and what comes next
+// the month in the status panel: a day picked shows its events here
 function miniCal() {
-  const today = todayStr(), m = S.ui.mmonth || today.slice(0, 7), has = {}, real = S.cal.filter((e) => e.kind !== "checkin" && !e.done);
-  real.forEach((e) => { if (!has[e.day] || e.kind === "deadline") has[e.day] = e.kind; });
-  const next = real.filter((e) => e.day >= today).slice(0, 4);
-  return `<div class="mcal"><div class="mch"><button type="button" class="hud mct" data-a="go" data-k="cal">${monthName(m)}</button><button type="button" class="pgx" data-a="mmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="pgx" data-a="mmonth" data-d="1" aria-label="Next month">›</button></div>
-    <div class="mcg">${DN.map((x) => `<span>${x[0]}</span>`).join("")}${monthDays(m).map((d) => `<button type="button" class="${d.slice(0, 7) !== m ? "out" : ""} ${d === today ? "today" : ""} ${has[d] || ""}" data-a="cday" data-day="${d}" aria-label="${dLabel(d)} ${MF[+d.slice(5, 7) - 1]}${has[d] ? ", with events" : ""}">${+d.slice(8)}</button>`).join("")}</div>
-    ${next.map((e) => `<button type="button" class="mcn" data-a="cday" data-day="${e.day}"><span class="hud ${e.kind}">${ddmm(e.day)}</span><span>${e.time ? e.time + " " : ""}${esc(e.text)}</span></button>`).join("")}</div>`;
+  const today = todayStr(), sel = S.ui.mday || today, m = S.ui.mmonth || sel.slice(0, 7), has = {}, d = pday(sel), mine = eventsOf(sel);
+  S.cal.filter((e) => e.kind !== "checkin" && !e.done).forEach((e) => { if (!has[e.day] || e.kind === "deadline") has[e.day] = e.kind; });
+  return `<div class="mcal"><div class="mch"><span class="hud mct">${monthName(m)}</span><button type="button" class="pgx" data-a="mmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="pgx" data-a="mmonth" data-d="1" aria-label="Next month">›</button></div>
+    <div class="mcg">${DN.map((x) => `<span>${x[0]}</span>`).join("")}${monthDays(m).map((x) => `<button type="button" class="${x.slice(0, 7) !== m ? "out" : ""} ${x === today ? "today" : ""} ${x === sel ? "sel" : ""} ${has[x] || ""}" data-a="mday" data-day="${x}" aria-pressed="${x === sel}" aria-label="${dLabel(x)} ${MF[+x.slice(5, 7) - 1]}${has[x] ? ", with events" : ""}">${+x.slice(8)}</button>`).join("")}</div>
+    <div class="mday hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</div>${mine.length ? mine.map(evRow).join("") : `<div class="empty">—</div>`}</div>`;
 }
 
 // ------------------------------------------------------------------ Roadmap
@@ -920,12 +922,13 @@ const A = {
     await go("notif");
     await api("POST", "/api/notices/read"); await loadStatus(); render();
   }),
-  cday: (el) => { const d = el.dataset.day; S.ui.cday = d; S.ui.cmonth = d.slice(0, 7); if (S.screen !== "cal") { if (window.innerWidth <= 900) S.ui.pgOpen = false; return go("cal"); } render(); },
+  cday: (el) => { if (!S.ui.cmonth) S.ui.cmonth = (S.ui.cday || todayStr()).slice(0, 7); S.ui.cday = el.dataset.day; render(); },
+  mday: (el) => { if (!S.ui.mmonth) S.ui.mmonth = (S.ui.mday || todayStr()).slice(0, 7); S.ui.mday = el.dataset.day; render(); },
   cmonth: (el) => { const d = +el.dataset.d; if (!d) { S.ui.cday = todayStr(); S.ui.cmonth = ""; } else S.ui.cmonth = moveMonth(S.ui.cmonth || (S.ui.cday || todayStr()).slice(0, 7), d); render(); },
   mmonth: (el) => { S.ui.mmonth = moveMonth(S.ui.mmonth || todayStr().slice(0, 7), +el.dataset.d); render(); },
-  evadd: () => { S.ui.modal = { kind: "event", id: null, text: "", day: S.ui.cday || todayStr(), time: "", err: "" }; render(); },
+  evadd: () => { S.ui.modal = { kind: "event", id: null, text: "", day: (S.screen === "cal" ? S.ui.cday : S.ui.mday) || todayStr(), time: "", err: "" }; render(); },
   evedit: (el) => { const e = S.cal.find((x) => x.kind === "todo" && x.id === +el.dataset.id); if (e) { S.ui.modal = { kind: "event", id: e.id, text: e.text, day: e.day, time: e.time || "", done: e.done, err: "" }; render(); } },
-  evok: (el) => { const md = S.ui.modal, body = { text: md.text.trim(), day: md.day, time: md.time || null }; S.ui.cday = md.day; S.ui.cmonth = md.day.slice(0, 7); closeThen(el, () => (md.id ? api("PATCH", `/api/tasks/${md.id}`, body) : api("POST", "/api/tasks", body)), `${body.text} · ${ddmm(md.day)}`); },
+  evok: (el) => { const md = S.ui.modal, body = { text: md.text.trim(), day: md.day, time: md.time || null }; if (S.screen === "cal") { S.ui.cday = md.day; S.ui.cmonth = md.day.slice(0, 7); } else { S.ui.mday = md.day; S.ui.mmonth = md.day.slice(0, 7); } closeThen(el, () => (md.id ? api("PATCH", `/api/tasks/${md.id}`, body) : api("POST", "/api/tasks", body)), `${body.text} · ${ddmm(md.day)}`); },
   evdel: (el) => { const md = S.ui.modal; closeThen(el, () => api("DELETE", `/api/tasks/${md.id}`), `${md.text} deleted`); },
   fold: () => { S.ui.doneOpen = !S.ui.doneOpen; render(); },
   readday: (el) => guard(async () => {

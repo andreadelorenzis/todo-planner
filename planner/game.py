@@ -855,7 +855,7 @@ def goal_row(g: dict, pl: dict) -> dict:
         if source_text(g) and not closed(g):
             out["info"] = f"{source_text(g)} · {out['info']}"
     else:
-        out.update(any=GO.is_any(g), info=f"{inp['done']} / {inp['total']} step{'s' if inp['total'] != 1 else ''}")
+        out.update(any=GO.is_any(g), info=f"{inp['done']} / {inp['total']} milestone{'s' if inp['total'] != 1 else ''}")
         if out["any"] and GO.checks(g):
             s = max(GO.checks(g), key=GO.step_fraction)
             out["info"] = f"{s['text']} · {fmt_h(s.get('value') or 0)} / {fmt_h(s['target'])}" if s.get("target") else s["text"]

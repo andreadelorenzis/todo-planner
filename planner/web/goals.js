@@ -168,8 +168,8 @@ function goalPage() {
       : kpi("Streak", `${C.streak} / ${C.count}`, "gd") + kpi("Best", C.best) + kpi("Attempts", C.runs.length)) + exp + dl + xp;
     chart = daysChart(g);
   } else {
-    ks = end + pc + (g.any ? "" : kpi("Steps", `${g.checks.filter((c) => c.done).length} / ${g.checks.length}`)) + dl + xp;
-    chart = section(g.any ? "One of these" : "Steps", "", stepRows(g, closed));
+    ks = end + pc + (g.any ? "" : kpi("Milestones", `${g.checks.filter((c) => c.done).length} / ${g.checks.length}`)) + dl + xp;
+    chart = section(g.any ? "One of these" : "Milestones", "", stepRows(g, closed));
   }
   const order = goalOrder(), i = order.indexOf(g.id), nav = (d) => (order.length > 1 && i >= 0 ? order[(i + d + order.length) % order.length] : "");
   return `<div class="page"><div class="crumb"><button type="button" class="linkb plain" data-a="goalback">‹ Season goals</button><div class="grow"></div>
@@ -274,9 +274,9 @@ function goalLists(g, closed) {
   const link = (x) => `<button type="button" class="lr" data-a="goal" data-id="${esc(x.id)}"><span>${esc(x.name)}</span><span>${x.priority}</span></button>`;
   const out = [];
   if (g.auto && g.auto.days.length) out.push(`<section class="win lst wide"><h2 class="hud">Done</h2>${g.auto.days.map((v) => `<div class="dr"><span class="hud">${dLabel(v.day)}</span>${didLine(v)}</div>`).join("")}</section>`);
-  if (g.auto && g.auto.pc && !closed) out.push(`<section class="win lst"><h2 class="hud">Found in</h2><div class="chips">${g.auto.found.map((x) => `<span>${esc(x)}</span>`).join("")}${g.auto.rules.map((x) => `<span class="mine">${esc(x)}</span>`).join("")}</div></section>`);
+  if (g.auto && g.auto.pc && !closed && !g.count_of) out.push(`<section class="win lst"><h2 class="hud">Recognized by</h2><div class="chips">${g.auto.found.map((x) => `<span>${esc(x)}</span>`).join("")}${g.auto.rules.map((x) => `<span class="mine">${esc(x)}</span>`).join("")}</div></section>`);
   if (g.next) out.push(box("Next tasks", closed ? [] : g.next.map((t) => row(dLabel(t.day) + (t.steps && t.step ? ` · ${esc(t.step)}` : ""), t.steps ? plural(t.steps, "step") : `${num1(t.hours)} h`))));
-  if (g.type !== "checklist" && g.checks.length) out.push(`<section class="win lst"><h2 class="hud">Steps</h2>${stepRows(g, closed)}</section>`);
+  if (g.type !== "checklist" && g.checks.length) out.push(`<section class="win lst"><h2 class="hud">Milestones</h2>${stepRows(g, closed)}</section>`);
   if (g.track) {
     const past = g.track.rows.filter((r) => r.state === "done" || r.state === "missed").reverse();
     out.push(box("Check-ins", past.slice(0, 6).map((r) => row(r.value == null ? "Missed" : fmtVal(r.value, g.track.metric), ddmm(r.day)))));
@@ -326,7 +326,7 @@ const mhead = (b, t) => `<div class="mhead">${b}<h2 class="hud mt">${esc(t)}</h2
 const mkpis = (rows) => `<div class="mk">${rows.map(([l, v]) => `<div>${l}<br><b class="hud">${v}</b></div>`).join("")}</div>`;
 const fxRows = (rows) => `<div class="fx">${rows.filter(Boolean).map(([a, b, bad]) => `<div><span>${a}</span><span class="${bad ? "bad" : ""}">${b}</span></div>`).join("")}</div>`;
 const sizeKpi = (g) => (g.count_of ? ["Steps", `${g.count_of.steps} / ${g.count_of.of}`] : g.type === "planned" ? ["Hours", `${num1(g.used)} / ${num1(g.hours)}`] : g.type === "tracked" ? ["Value", fmtVal(g.current, g.metric)]
-  : g.type === "challenge" ? [g.total ? cap(UNIT[g.unit]) : "Streak", `${g.streak} / ${g.count}`] : ["Steps", g.info.replace(/ steps?$/, "")]);
+  : g.type === "challenge" ? [g.total ? cap(UNIT[g.unit]) : "Streak", `${g.streak} / ${g.count}`] : ["Milestones", g.info.replace(/ milestones?$/, "")]);
 const WHYB = { deadline: ["Overdue", "red"], hours: ["Hours used up", "gold"], risk: ["At risk", "gold"], reached: ["Target reached", "green"], late: ["Late", "red"] };
 const decBadge = (d) => (d.kind === "missed" ? badge(missedLabel(d), "red") : badge(...WHYB[d.kind]));
 const tomorrow = () => iso(addDays(pday(todayStr()), 1));
@@ -442,8 +442,8 @@ function editModal(md) {
   else if (g.type === "challenge") body = f("count", cap(UNIT[g.unit]), "width:100px") + sel("total", "Count", [["", "In a row"], ["1", "In total"]]);
   const srcs = sourcesOf(g);
   if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : v.src === "gym" ? f("n", "Workouts a week", "width:140px") : v.src === "diet" ? f("n", "Score", "width:100px") : v.src === "bed" ? f("before", "Asleep by", "width:130px", 'type="time"') : "");
-  const steps = g.type === "tracked" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Step" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove step">×</button></div>`).join("")}
-    <div><button type="button" class="btn l" data-a="mdstepadd">Add step</button></div></div>`;
+  const steps = g.type === "tracked" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Milestone" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove milestone">×</button></div>`).join("")}
+    <div><button type="button" class="btn l" data-a="mdstepadd">Add milestone</button></div></div>`;
   const fx = pv && g.type !== "tracked" && g.type !== "checklist" ? fxRows([["Expected end", pv.expected ? ddmm(pv.expected) : "—", pv.late]].concat(g.type === "planned" && !g.count_of ? [["XP per hour", fmtN(pv.rate)]] : [])) : "";
   return mhead(typeBadge(g.type), "Edit goal") + `<div class="row">${f("name", "Name", "flex:1 1 280px", 'autocomplete="off" maxlength="80"')}${sel("priority", "Priority", [["P1", "P1"], ["P2", "P2"], ["P3", "P3"]])}</div>
     <div class="row">${f("deadline", "Deadline", "width:170px", `type="date" min="${tomorrow()}"`)}${body}</div>${steps}<div data-live>${fx}</div>${merr(md)}
