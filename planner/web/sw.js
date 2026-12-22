@@ -1,5 +1,5 @@
 // Service worker: the app shell is cached (opens offline), the API always goes to the network.
-const CACHE = "system-v31";
+const CACHE = "system-v32";
 const SHELL = ["/", "/app.css", "/goals.js", "/pert.js", "/app.js", "/manifest.webmanifest", "/icon-192.png",
   "/fonts/inter-var.woff2", "/fonts/rajdhani-500.woff2", "/fonts/rajdhani-600.woff2", "/fonts/rajdhani-700.woff2"];
 

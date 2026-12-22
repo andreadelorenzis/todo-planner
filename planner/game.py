@@ -26,8 +26,13 @@ def log(kind: str, text: str) -> None:
     db.insert("log", {"at": now_iso(), "kind": kind, "text": text})
 
 
-def stat_label(g: dict) -> str:
-    return "+".join(P.KEY[s] for s in P.clean_shares(g.get("shares"))) or "Level only"
+def stat_label(g: dict, pct: bool = False) -> str:
+    """"INT+CHA"; with pct, uneven shares say how much: "STR 70% · CHA 30%"."""
+    sh = P.clean_shares(g.get("shares"))
+    if pct and len(set(sh.values())) > 1:
+        t = sum(sh.values())
+        return " · ".join(f"{P.KEY[s]} {round(100 * f / t)}%" for s, f in sorted(sh.items(), key=lambda x: -x[1]))
+    return "+".join(P.KEY[s] for s in sh) or "Level only"
 
 
 # ---------------------------------------------------------------- goals
@@ -857,7 +862,7 @@ def goal_row(g: dict, pl: dict) -> dict:
         if source_text(g) and not closed(g):
             out["info"] = f"{source_text(g)} · {out['info']}"
     else:
-        out.update(any=GO.is_any(g), info=f"{inp['done']} / {inp['total']} milestone{'s' if inp['total'] != 1 else ''}")
+        out.update(any=GO.is_any(g), info=f"{sum(1 for s in GO.checks(g) if s.get('done_at'))} / {inp['total']} milestone{'s' if inp['total'] != 1 else ''}")
         if out["any"] and GO.checks(g):
             s = max(GO.checks(g), key=GO.step_fraction)
             out["info"] = f"{s['text']} · {fmt_h(s.get('value') or 0)} / {fmt_h(s['target'])}" if s.get("target") else s["text"]
@@ -924,7 +929,7 @@ def goal_view(goal_id: str) -> dict:
     r, i = goal_row(g, pl), pl["info"].get(goal_id) or {}
     by_id = {x["id"]: x for x in goals()}
     link = lambda x: {"id": x["id"], "name": x["name"], "priority": x["priority"]}  # noqa: E731
-    out = {**r, "complexity": g["complexity"], "note": g["text"], "week_max": g.get("week_max"), "began": g.get("began"),
+    out = {**r, "stats": stat_label(g, True), "complexity": g["complexity"], "note": g["text"], "week_max": g.get("week_max"), "began": g.get("began"),
            "not_before": g.get("not_before"), "end_by": g.get("end_by"), "cadence": g.get("cadence") or "month", "history": list(reversed(g.get("history") or [])),
            # a later date written in the note ("data limite") stays visible
            "hard": max([d for d in notes.dates(g["text"]) if d > (g.get("deadline") or "9")], default=None),

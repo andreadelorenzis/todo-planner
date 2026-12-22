@@ -56,14 +56,13 @@ def default_shares(category: str) -> dict:
 
 
 def clean_shares(shares) -> dict:
-    """Valid shares: known stats, positive, summing to 1 (one stat, or two at half). {} = level only."""
+    """Valid shares: up to three known stats, positive, summing to 1 in the proportions given: {"FOR": .7, "CAR": .3}.
+    {} = level only."""
     if not isinstance(shares, dict):
         return {}
-    keys = [k for k in STATS if (shares.get(k) or 0) > 0]
-    if not keys:
-        return {}
-    keys = keys[:2]
-    return {k: 1.0 / len(keys) for k in keys}
+    keys = [k for k in STATS if isinstance(shares.get(k), (int, float)) and shares[k] > 0][:3]
+    t = sum(shares[k] for k in keys)
+    return {k: shares[k] / t for k in keys}
 
 
 def goal_value(g: dict) -> float:

@@ -226,10 +226,12 @@ def is_any(g: dict) -> bool:
 
 
 def step_fraction(s: dict) -> float:
-    """How far a step is: the ones with a target move with their value and are done over it."""
+    """How far a step is: the ones with a target move with their value and are done over it, or at it with "reach"."""
     if s.get("done_at"):
         return 1.0
-    return max(0.0, min(1.0, (s.get("value") or 0) / (s["target"] + 1))) if s.get("target") else 0.0
+    if not s.get("target"):
+        return 0.0
+    return max(0.0, min(1.0, (s.get("value") or 0) / (s["target"] + (0 if s.get("reach") else 1))))
 
 
 def ready(g: dict, c: dict) -> bool:
@@ -257,7 +259,7 @@ def progress(g: dict) -> dict:
         cs = checks(g)
         if is_any(g):
             return dict(base, done=max(map(step_fraction, cs), default=0.0), total=1)
-        return dict(base, done=sum(1 for c in cs if c.get("done_at")), total=len(cs))
+        return dict(base, done=sum(map(step_fraction, cs)), total=len(cs))      # a step with a number counts its part
     if c := counted(g["id"]):
         return dict(base, hours=g.get("hours") or 0, used=(g.get("hours") or 0) * c["steps"] / c["of"], steps=c["of"])
     return dict(base, hours=g.get("hours") or 0, used=used_hours(g["id"]), seg=g.get("seg"))

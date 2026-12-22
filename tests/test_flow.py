@@ -750,6 +750,15 @@ def test_one_of_the_steps_is_enough():
     assert game.goal("biz")["completed_at"] and game.P.goal_xp(GO.progress(game.goal("biz"))) == x
 
 
+def test_levels_to_reach():
+    add("otw", "checklist", shares={"INT": 0.7, "CAR": 0.3}, checks=[{"text": "Bandit", "date": None, "done_at": None, "target": 34, "value": 12, "unit": "levels", "reach": True},
+                                                                   {"text": "Natas", "date": None, "done_at": None, "target": 34, "value": 0, "unit": "levels", "reach": True}])
+    x = game.P.goal_value(game.goal("otw"))
+    assert game.P.goal_xp(GO.progress(game.goal("otw"))) == int(x * 12 / 34 / 2) and game.goal_view("otw")["stats"] == "INT 70% · CHA 30%"
+    actions.set_check("otw", 0, True, 34)       # at the last level, done
+    assert [s["done_at"] is not None for s in GO.checks(game.goal("otw"))] == [True, False] and game.goal_row(game.goal("otw"), game.plan())["stats"] == "INT+CHA"
+
+
 def test_a_challenge_with_steps():
     add("skin", "challenge", chal={"unit": "day", "count": 2, "hours": 0, "lost": []}, began="2030-12-10",
         checks=[{"text": "visit", "date": "2031-03-31", "done_at": None}])

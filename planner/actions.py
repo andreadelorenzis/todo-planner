@@ -174,7 +174,7 @@ def set_check(goal_id: str, i: int, done: bool, value: float | None = None) -> b
     if value is not None:
         if not cs[i].get("target") or value < 0:
             raise ValueError("valore non valido")
-        done, new = value > cs[i]["target"], {"value": value}
+        done, new = (value >= cs[i]["target"] if cs[i].get("reach") else value > cs[i]["target"]), {"value": value}
     cs = [dict(s, **new, done_at=(s.get("done_at") or now_iso()) if done else None) if k == i else s for k, s in enumerate(cs)]
     db.update("goals", goal_id, {"checks": cs})
     if g.get("gtype") == "checklist" and not closed(g) and (any if GO.is_any(g) else all)(s.get("done_at") for s in cs):
