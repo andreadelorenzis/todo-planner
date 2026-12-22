@@ -97,7 +97,7 @@ async function loadStatus() { S.status = await api("GET", "/api/status"); }
 
 async function loadScreen() {
   const s = S.screen;
-  S.cal = await api("GET", "/api/calendar");
+  S.cal = await api("GET", "/api/calendar"); S.dayW = {};
   if (s === "goal") {
     const id = S.goalId;
     if (!id) return go("goals");
@@ -495,6 +495,18 @@ function monthDays(m) {
 }
 const eventsOf = (day) => S.cal.filter((e) => e.day === day);
 
+// the tasks of the plan of a day, from its week: the events are already above them
+function dayTasks(day) {
+  const m = iso(mondayOf(pday(day)));
+  if (!S.dayW) S.dayW = {};
+  if (!(m in S.dayW)) {
+    S.dayW[m] = null;
+    api("GET", `/api/week?start=${m}`).then((w) => { S.dayW[m] = w; render(); }).catch(() => { S.dayW[m] = { days: [] }; render(); });
+  }
+  const w = S.dayW[m], d = w && w.days.find((x) => x.date === day), ts = d ? d.tasks.filter((t) => !["todo", "step", "value"].includes(t.kind)) : [];
+  return !w ? `<div class="empty">…</div>` : `<div class="mday hud cdsub">Tasks</div>` + (ts.length ? ts.map(weekRow).join("") : `<div class="empty">—</div>`);
+}
+
 // an event: in a cell of the month (chip) or in the list of a day (row)
 const evOpen = (e) => (e.kind === "todo" ? `data-a="evedit" data-id="${e.id}"` : `data-a="goal" data-id="${esc(e.goal_id)}"`);
 function evRow(e) {
@@ -515,7 +527,7 @@ function calView() {
     <div class="gcbar"><button type="button" class="btn small hud" data-a="cmonth" data-d="0">Today</button><button type="button" class="pgx" data-a="cmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="pgx" data-a="cmonth" data-d="1" aria-label="Next month">›</button>
       <h1 class="title hud grow">${monthName(m)}</h1><button type="button" class="btn l primary hud" data-a="evadd">+ Event</button></div>
     <div class="gcrow"><section class="win calw"><div class="cdn">${DN.map((x) => `<span class="hud">${x}</span>`).join("")}</div><div class="cgrid">${cells}</div></section>
-      <section class="win cday" id="cday"><h2 class="hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</h2>${mine.length ? mine.map(evRow).join("") : `<div class="empty">—</div>`}</section></div></div>`;
+      <section class="win cday" id="cday"><h2 class="hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</h2>${mine.length ? mine.map(evRow).join("") : `<div class="empty">—</div>`}${dayTasks(sel)}</section></div></div>`;
 }
 
 // the month in the status panel: a day picked shows its events here
@@ -524,7 +536,7 @@ function miniCal() {
   S.cal.filter((e) => e.kind !== "checkin" && !e.done).forEach((e) => { if (!has[e.day] || e.kind === "deadline") has[e.day] = e.kind; });
   return `<div class="mcal"><div class="mch"><span class="hud mct">${monthName(m)}</span><button type="button" class="pgx" data-a="mmonth" data-d="-1" aria-label="Previous month">‹</button><button type="button" class="pgx" data-a="mmonth" data-d="1" aria-label="Next month">›</button></div>
     <div class="mcg">${DN.map((x) => `<span>${x[0]}</span>`).join("")}${monthDays(m).map((x) => `<button type="button" class="${x.slice(0, 7) !== m ? "out" : ""} ${x === today ? "today" : ""} ${x === sel ? "sel" : ""} ${has[x] || ""}" data-a="mday" data-day="${x}" aria-pressed="${x === sel}" aria-label="${dLabel(x)} ${MF[+x.slice(5, 7) - 1]}${has[x] ? ", with events" : ""}">${+x.slice(8)}</button>`).join("")}</div>
-    <div class="mday hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</div>${mine.length ? mine.map(evRow).join("") : `<div class="empty">—</div>`}</div>`;
+    <div class="mday hud">${DFULL[(d.getDay() + 6) % 7]} ${d.getDate()} ${MF[d.getMonth()]}</div>${mine.length ? mine.map(evRow).join("") : `<div class="empty">—</div>`}${dayTasks(sel)}</div>`;
 }
 
 // ------------------------------------------------------------------ Roadmap
@@ -791,7 +803,6 @@ function panel() {
       <div class="b"><div style="width:${(s.max ? 100 * s.xp / s.max : 0).toFixed(1)}%"></div></div>
       <span class="v hud"><span id="stat-${s.id}" class="${fl(s.id)}">${s.v}</span><small> /${s.cap}</small></span></div>`).join("")}</div>
     ${gold ? `<button type="button" class="goldbtn" data-a="gold" title="Edit net worth"><span class="a hud">Gold</span><span class="b hud">${gold.value == null ? "—" : "€" + fmtN(gold.value)}</span></button>` : ""}
-    <button type="button" class="btn hud" data-a="go" data-k="status" style="height:34px;color:var(--ice)">Full status →</button>
     ${miniCal()}
   </aside>`;
 }

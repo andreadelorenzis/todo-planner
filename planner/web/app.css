@@ -583,3 +583,4 @@ h2.mt{margin:0;font-size:25px;font-weight:700;line-height:1.2;letter-spacing:.04
 .mcg .deadline::after{background:var(--gold)}.mcg .todo::after{background:var(--green)}
 @media (max-width:900px){.gcrow{flex-direction:column;align-items:stretch}.gcbar .title{flex-basis:100%;order:-1;margin:0 0 4px}.gcbar .primary{margin-left:auto}.cday{flex:none}.cd{min-height:58px;padding:3px 2px;gap:2px}.cdn1{min-width:24px;height:24px;font-size:12px;padding:0 3px}.cd .ce{height:5px;padding:0;font-size:0;pointer-events:none}.cd .ce.timed{background:var(--green)}.cd .ce.timed::before{display:none}.cd .ce.checkin,.cd .ce.start{background:var(--dim)}.cmore{display:none}}
 .mday{margin-top:6px;font-size:13px;font-weight:700;color:#fff}.mcal .cev .t1{font-size:13px}
+.cdsub{margin-top:10px;padding-top:8px;border-top:1px solid var(--line2);color:var(--muted2);font-size:12px;letter-spacing:.08em}.cday .wtask,.mcal .wtask{opacity:.85}

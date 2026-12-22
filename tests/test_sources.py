@@ -251,6 +251,17 @@ def test_workouts_nights_and_diet(isolated, answers):
             actions.edit("bed", {"source": bad})
 
 
+def test_steps(isolated, answers):
+    add("walk", "challenge", chal={"unit": "day", "count": 60, "hours": 0, "lost": [], "total": True})
+    answers["metric_series"] = {"points": [{"t": "2030-12-13", "v": 9000}, {"t": "2030-12-14", "v": 8000}, {"t": "2030-12-15", "v": 7000}, {"t": "2030-12-16", "v": 3000}]}
+    actions.edit("walk", {"source": {"what": "steps", "min": 7000}})      # before the start, and days to come
+    at(isolated, 2030, 12, 16)
+    sources.sync_all()
+    assert GO.challenge(game.goal("walk"), config.today())["streak"] == 2 and game.source_text(game.goal("walk")) == "3,000 / 7,000 steps"
+    with pytest.raises(ValueError):
+        actions.edit("walk", {"source": {"what": "steps", "min": 0}})
+
+
 def test_lifts_and_weight(isolated, answers):
     add("squat", "tracked", metric={"start": 120, "target": 140, "unit": "kg", "fmt": "n"}, cadence="month")
     add("weight", "tracked", metric={"start": 74, "target": 76.5, "unit": "kg", "fmt": "n"}, cadence="week")

@@ -342,6 +342,8 @@ def source_text(g: dict) -> str:
     s, y = g.get("source") or {}, g.get("sync") or {}
     if s.get("what") == "spend" and y.get("value") is not None:
         return f"€{y['value']:,.0f} / €{s['max']:,.0f}"
+    if s.get("what") == "steps" and y.get("value") is not None:
+        return f"{y['value']:,.0f} / {s['min']:,.0f} steps"
     if s.get("what") in ("gym", "diet") and y.get("value") is not None:
         return f"{fmt_h(y['value'])} / {fmt_h(s['min'])}" + (" workouts" if s["what"] == "gym" else "")
     return f"{fmt_h(y['value'])} / {fmt_h(s['min'])} km" if s.get("what") == "run_km" and y.get("value") is not None else ""

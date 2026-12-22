@@ -420,15 +420,15 @@ function editBody(md) {
   } else if (g.type === "challenge") { if (n(v.count) > 0 && n(v.count) !== g.count) out.count = Math.round(n(v.count)); if (!!v.total !== !!g.total) out.total = !!v.total; stepsBody(g, v, out); }
   else stepsBody(g, v, out);
   if (g.type === "tracked" || g.type === "challenge") {
-    const was = g.source || null, src = !v.src ? null : v.src === "run_km" ? { what: "run_km", min: n(v.km) } : v.src === "spend" ? { what: "spend", max: n(v.eur) } : v.src === "gym" || v.src === "diet" ? { what: v.src, min: n(v.n) }
+    const was = g.source || null, src = !v.src ? null : v.src === "run_km" ? { what: "run_km", min: n(v.km) } : v.src === "spend" ? { what: "spend", max: n(v.eur) } : v.src === "gym" || v.src === "diet" || v.src === "steps" ? { what: v.src, min: n(v.n) }
       : v.src === "bed" ? { what: "bed", before: v.before } : v.src === "weight" ? { what: "weight" } : v.src === "lift" || v.src === "reps" ? was : { what: "best", distance: +v.src.slice(5) };
     const key = (s) => (s ? [s.what, s.min || 0, s.max || 0, s.distance || 0, s.before || "", s.exercise || ""].join() : "");
-    if (key(src) !== key(was)) { if (src && ((["run_km", "gym", "diet"].includes(src.what) && !(src.min > 0)) || (src.what === "bed" && !src.before) || (src.what === "spend" && !(src.max > 0)))) return {}; out.source = src; }
+    if (key(src) !== key(was)) { if (src && ((["run_km", "gym", "diet", "steps"].includes(src.what) && !(src.min > 0)) || (src.what === "bed" && !src.before) || (src.what === "spend" && !(src.max > 0)))) return {}; out.source = src; }
   }
   return out;
 }
 // what another app can give to this goal
-const sourcesOf = (g) => (g.type === "challenge" && g.unit === "day" ? [["bed", "Health Tracker: asleep by"]] : g.type === "challenge" ? [["run_km", "Health Tracker: km run"], ...(g.unit === "week" ? [["gym", "Health Tracker: workouts"], ["diet", "LibreMeal: diet score"]] : []), ...(g.unit === "month" ? [["spend", "Expense Tracker: expenses"]] : [])]
+const sourcesOf = (g) => (g.type === "challenge" && g.unit === "day" ? [["steps", "Health Tracker: steps"], ["bed", "Health Tracker: asleep by"]] : g.type === "challenge" ? [["run_km", "Health Tracker: km run"], ...(g.unit === "week" ? [["gym", "Health Tracker: workouts"], ["diet", "LibreMeal: diet score"]] : []), ...(g.unit === "month" ? [["spend", "Expense Tracker: expenses"]] : [])]
   : g.type === "tracked" && (g.metric || {}).fmt === "time" ? [1, 5, 10].map((k) => [`best-${k * 1000}`, `Health Tracker: best ${k} km`])
   : g.type === "tracked" ? [...((g.metric || {}).unit === "kg" ? [["weight", "LibreMeal: weight"]] : []), ...(g.source && g.source.exercise ? [[g.source.what, "Health Tracker: " + g.source.exercise.replace(/_/g, " ")]] : [])] : []);
 function editModal(md) {
@@ -441,7 +441,7 @@ function editModal(md) {
   else if (g.type === "tracked") body = f("start", "Start", "width:120px") + f("target", "Target", "width:120px") + sel("cadence", "Check-in", [["month", "Every month"], ["week", "Every week"]]);
   else if (g.type === "challenge") body = f("count", cap(UNIT[g.unit]), "width:100px") + sel("total", "Count", [["", "In a row"], ["1", "In total"]]);
   const srcs = sourcesOf(g);
-  if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : v.src === "gym" ? f("n", "Workouts a week", "width:140px") : v.src === "diet" ? f("n", "Score", "width:100px") : v.src === "bed" ? f("before", "Asleep by", "width:130px", 'type="time"') : "");
+  if (srcs.length) body += sel("src", "Source", [["", "By hand"], ...srcs]) + (v.src === "run_km" ? f("km", `Km each ${g.unit}`, "width:120px") : v.src === "spend" ? f("eur", "Most € a month", "width:130px") : v.src === "gym" ? f("n", "Workouts a week", "width:140px") : v.src === "diet" ? f("n", "Score", "width:100px") : v.src === "steps" ? f("n", "Steps a day", "width:130px") : v.src === "bed" ? f("before", "Asleep by", "width:130px", 'type="time"') : "");
   const steps = g.type === "tracked" ? "" : `<div class="esteps">${v.steps.map((s, i) => `<div class="row nw"><input id="md-st${i}" class="field l grow" aria-label="Milestone" data-i="mdstep" data-k="text" data-n="${i}" value="${esc(s.text)}"><input class="field l" aria-label="Date" type="date" data-i="mdstep" data-k="date" data-n="${i}" id="md-sd${i}" value="${esc(s.date)}"><button type="button" class="del" data-a="mdstepx" data-n="${i}" aria-label="Remove milestone">×</button></div>`).join("")}
     <div><button type="button" class="btn l" data-a="mdstepadd">Add milestone</button></div></div>`;
   const fx = pv && g.type !== "tracked" && g.type !== "checklist" ? fxRows([["Expected end", pv.expected ? ddmm(pv.expected) : "—", pv.late]].concat(g.type === "planned" && !g.count_of ? [["XP per hour", fmtN(pv.rate)]] : [])) : "";

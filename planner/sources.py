@@ -5,6 +5,7 @@ source of a goal (column `source`):
   {"app": "health", "what": "run_km", "min": 20}       challenge by week or month: the period is ticked at `min` km
   {"app": "health", "what": "best", "distance": 5000}  tracked in seconds: the best time over the distance
   {"app": "health", "what": "gym", "min": 3}           challenge by week: the week is ticked at `min` workouts
+  {"app": "health", "what": "steps", "min": 7000}      challenge by day: the day is ticked at `min` steps
   {"app": "health", "what": "bed", "before": "00:30"}  challenge by day: the night that ends that day began by that time
   {"app": "health", "what": "lift", "exercise": id}    tracked in kg: the best estimated one-rep max (Epley, sets up to 12)
   {"app": "health", "what": "reps", "exercise": id}    tracked: the most repetitions in one set
@@ -99,6 +100,11 @@ def clean(g: dict, source: dict | None) -> dict | None:
         if not 0 < n <= (14 if what == "gym" else 100):
             raise ValueError("Enter the workouts" if what == "gym" else "Enter the score")
         return {"app": "health" if what == "gym" else "libremeal", "what": what, "min": n}
+    if what == "steps" and unit == "day":
+        n = float(source.get("min") or 0)
+        if not 0 < n <= 100000:
+            raise ValueError("Enter the steps")
+        return {"app": "health", "what": what, "min": n}
     if what == "bed" and unit == "day":
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(source.get("before") or "")):
             raise ValueError("Enter the time")
@@ -166,6 +172,17 @@ def _bed(g: dict, data: dict) -> dict:
     return {"value": last, "seen": config.today().isoformat()}
 
 
+def _steps(g: dict, data: dict) -> dict:
+    """A day is ticked as soon as its steps are enough: they only grow."""
+    c, today, got = GO.challenge(g, config.today()), config.today(), {}
+    for x in data["points"]:
+        p = GO.day(x["t"])
+        got[p] = x["v"] or 0
+        if GO.first_day(g) <= p <= c["now"] and got[p] >= g["source"]["min"] and p not in c["at"] and p not in c["lost"]:
+            _tick(g, p, "day", "health")
+    return {"value": got.get(today, 0), "seen": today.isoformat()}
+
+
 def _diet(g: dict, data: dict) -> dict:
     """The score of a week moves until its last meal: only the weeks over are ticked."""
     c, now = GO.challenge(g, config.today()), None
@@ -224,6 +241,8 @@ def sync(g: dict) -> None:
             read, data = _run_km, ask(app, "running_summary", {"period": g["chal"]["unit"], "count": 12})
         elif what == "gym":
             read, data = _gym, ask(app, "query_sql", {"sql": GYM_SQL.format(config.today() - timedelta(days=60))})
+        elif what == "steps":
+            read, data = _steps, ask(app, "metric_series", {"metric": "steps", "start": (config.today() - timedelta(days=30)).isoformat(), "aggregate": "day"})
         elif what == "bed":
             read, data = _bed, ask(app, "sleep_summary", {"days": 30})
         elif what == "diet":
